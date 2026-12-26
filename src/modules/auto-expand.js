@@ -252,6 +252,7 @@ MKS.module({
             152: ["TS-Spoor", 25000, 1, [0,17,27], "Incidentenbestrijder spoor", "all", 2],
             153: ["DB-RI", 25000, 2, [0,17], "?", "all", 6], 154: ["RIA", 6000, 0, [0,17], null, null, 0],
             155: ["DB-VI", 25000, 4, [0,17], "?", "all", 6], 156: ["VIA", 6000, 0, [0,17], null, null, 0],
+            157: ["DB-BRB", 45000, 3, [0,17], "Manschap Blusrobot", "all", 3],
         };
         // Never bought, by any path (needs, free spots, focus, projects): MICU. More MICUs
         // only bring more Interfacilitair Transport missions, so the shortage never ends.
@@ -276,6 +277,7 @@ MKS.module({
             'signalisatie voertuigen': 83, 'signalisatievoertuig': 83, 'tankautospuiten (terreinvaardig)': 6, 'schuimblusvoertuig': 130,
             'me flexbussen': 40, 'natuurbrandbestrijding uitrusting': 88, 'natuurbrandbestrijding vrachtwagen of haakarmbak': 88, 'bootaanhanger (woa of ba-rb)': 67, 'at materiaalwagens': 55,
             'strandvoertuigen (quad, dat-rb of khv)': 65, 'bereden brigade (paarden)': 73, 'politie helikopters': 28, 'politie helikopter': 28,
+            'fire_extinguisher_robot': 157, 'blusrobot': 157, 'blusrobots': 157,
             'dienstvoertuigen usar': 92, 'politie noodhulp': 22, 'me-ae': 64, 'vw-bb': 73, 'bb-a': 74,
         };
         const BY_NAME = {};
@@ -374,6 +376,7 @@ MKS.module({
         let unlocksAt = 0;
         let skipped = [];       // why other needs were passed over this round
         let failStreak = 0;
+        let pausedUntil = 0; // after 3 failed purchases in a row
         let lastSaid = ''; // the game's message after the last purchase
         let stopped = false;
         let busy = false;
@@ -1007,7 +1010,7 @@ MKS.module({
         // rider (tested: 6 trucks with 1 person each count as 6 Police Horses).
         // Filling the trucks you have is cheaper than buying more.
         const FILL_VT = { 73: 4 };
-        async function planFill(c, data) {
+        async function planFillCrew(c, data) {
             const v = VT[c.vt];
             const max = FILL_VT[c.vt];
             const edu = await education(v[4]);
@@ -1223,7 +1226,7 @@ MKS.module({
             const v = VT[c.vt];
             if (!v) return { skip: `${c.name}: onbekend voertuig` };
             if (FILL_VT[c.vt] && ctx.cfg.doVehicles) {
-                const fill = await planFill(c, data);
+                const fill = await planFillCrew(c, data);
                 if (fill) return fill;
             }
             if (v[4] === '?') return { skip: `${c.name}: opleiding voor ${v[0]} onbekend` };
@@ -2427,7 +2430,7 @@ MKS.module({
         }
 
         async function round() {
-            if (busy || stopped) return;
+            if (busy || stopped || Date.now() < pausedUntil) return;
             const other = lockHolder();
             if (other) {
                 const ago = (t) => `${Math.round((Date.now() - t) / 1000)} s`;
@@ -2594,7 +2597,12 @@ MKS.module({
                     if (aiLast && aiLast.label === next.label) aiJournalOutcome(aiLast.jid, { result: 'failed', said: lastSaid || null });
                     // A failure the script understands (an extension a small station cannot
                     // have yet) is handled, not a reason to stop everything.
-                    if (!why.known && ++failStreak >= 3) { stopped = true; ctx.status('Gestopt na 3 mislukte aankopen op rij. Zet de module uit en aan om opnieuw te starten.', { tone: 'error' }); }
+                    if (!why.known && ++failStreak >= 3) {
+                        failStreak = 0;
+                        pausedUntil = Date.now() + 30 * 60000;
+                        addLog('pauze van 30 minuten na 3 mislukte aankopen op rij, gaat daarna vanzelf verder', 'warn');
+                        ctx.status('Pauze van 30 minuten na 3 mislukte aankopen op rij. Gaat daarna vanzelf verder.', { tone: 'warn' });
+                    }
                 }
             } catch (e) {
                 ctx.err(e);

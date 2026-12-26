@@ -10,20 +10,24 @@ MKS.module({
         + 'en drukt op Alarmeren. Alleen als alles beschikbaar is en binnen de maximale afstand; anders slaat het de inzet over. '
         + 'Spraakaanvragen (patiënten en gevangenen) krijgen vanzelf het beste passende ziekenhuis of de beste cel. '
         + 'Gebruikt de missiefilters: inzetten die je verbergt (ook met Creditfilter) worden niet aangeraakt. '
-        + 'Start en stop met de knop in de missiefilterbalk of in het menu. Na herladen gaat het in hetzelfde tabblad vanzelf verder.',
-    tagline: 'Handmatig starten',
+        + 'Start vanzelf zodra het spel open is en gaat na een storing vanzelf verder. Stoppen kan met de knop in de missiefilterbalk of in het menu.',
+    tagline: 'Start vanzelf',
     warning: '<b>Dit speelt het spel voor je.</b> Het verstuurt echte voertuigen naar echte inzetten en kiest ziekenhuizen en cellen, '
         + 'zonder dat jij elke keer kijkt. Automatisch spelen kan tegen de spelregels van Meldkamerspel zijn; je account is je eigen risico. '
         + 'Inzetten met eisen die het script niet kent (bijv. opleidingen of uitrusting) worden overgeslagen. '
         + 'Het draait zolang dit tabblad open is, ook na herladen; in een tweede tabblad start het niet.',
     confirmOn: 'Let op: deze module alarmeert inzetten automatisch voor je, met echte voertuigen.\n\n'
-        + 'Automatisch spelen kan tegen de spelregels zijn. Er gebeurt pas iets als je op Start klikt.\n\nAanzetten?',
+        + 'Automatisch spelen kan tegen de spelregels zijn. Het begint meteen, en elke keer dat je het spel opent '
+        + '(uit te zetten met "Vanzelf starten").\n\nAanzetten?',
     at: 'ready',
     frames: 'all',
     pages: /^\/(missions\/\d+\/?|vehicles\/\d+(\/(patient|gefangener)\/-?\d+)?\/?)?$/,
     pageNote: 'Op de kaartpagina (en onzichtbaar in het alarmeer- en voertuigvenster)',
     live: true,
     settings: [
+        { key: 'autoStart', group: 'Tempo', label: 'Vanzelf starten en hervatten', type: 'bool', default: true,
+            help: 'Begint zodra het spel open is, en gaat na fouten vanzelf weer verder (na 10 minuten, bij herhaling tot een uur). '
+                + 'Klik je zelf op Stop, dan blijft het uit tot je op Start klikt.' },
         { key: 'maxKm', group: 'Voertuigen kiezen', label: 'Maximale afstand', type: 'number', default: 25, min: 1, max: 500, step: 1, unit: 'km',
             help: 'Hemelsbreed. Is één van de gekozen voertuigen verder weg, dan wordt de inzet overgeslagen.' },
         { key: 'airKm', parent: 'maxKm', label: 'Maximale afstand helikopters', type: 'number', default: 100, min: 1, max: 500, step: 5, unit: 'km',
@@ -63,6 +67,9 @@ MKS.module({
                 + 'om de rest ("We benodigen: ambulance") en die gaan in de volgende rondes. 0 = uit.' },
         { key: 'onlyVisible', group: 'Voertuigen kiezen', label: 'Alleen zichtbare inzetten', type: 'bool', default: true,
             help: 'Je eigen inzetten die je met de missiefilters verbergt, worden overgeslagen. Teaminzetten gaan ook als ze verborgen zijn.' },
+        { key: 'mainWindows', group: 'Tempo', label: 'Grote ronde: vensters', type: 'number', default: 2, min: 1, max: 4, step: 1,
+            help: 'Zoveel onzichtbare vensters werken tegelijk de lijst af, hoogste credits eerst. Eén venster doet ongeveer 160 inzetten per uur. '
+                + 'Meer vensters maken de pagina zwaarder.' },
         { key: 'quickLane', group: 'Extra rondes', label: 'Snelle baan voor kleine inzetten', type: 'bool', default: true,
             help: 'Een extra onzichtbaar venster voor kleine inzetten (onder de grens hieronder, één of twee voertuigen) en rode inzetten die nog maar zoveel missen, '
                 + 'elke paar seconden, los van de grote ronde door de hele lijst. Een auto die de ene kant net stuurde, kiest de andere niet.' },
@@ -154,6 +161,7 @@ MKS.module({
             railway_fire_engine: 'railway_fire_engine', railway_fire_equipment_container: 'railway_fire_equipment_container',
             railway_electric_response: 'railway_electric_response', thatched_firefighting: 'thatched_firefighting',
             livestock_hoist: 'livestock_hoist',
+            fire_extinguisher_robot: 'fire_extinguisher_robot', fire_boat: 'fire_boat', // see UNIT_TYPES
             water_needed: 'wasser_amount', foam_needed: 'foam_amount', min_pump_speed: 'water_damage_pump_value',
             ambulances: 'rtw',
             // "tankautospuiten of hulpverleningsvoertuigen" / "hulpverleningsvoertuigen of redvoertuigen"
@@ -173,6 +181,22 @@ MKS.module({
             care_service: 'care_service',
         };
 
+        // Newer units: sent through the game's own preset field when the mission window
+        // has one, otherwise by vehicle type (first = the one that drives by itself;
+        // BMH-BRB = 159 is a container that needs a truck).
+        const UNIT_TYPES = { fire_extinguisher_robot: ['157', '159'], fire_boat: ['158'] };
+        function slotsToTypes(plan, hasSlot, hasType) {
+            const out = { ...plan, slots: { ...plan.slots }, vt: { ...plan.vt }, vtCaptions: { ...plan.vtCaptions } };
+            for (const [k, types] of Object.entries(UNIT_TYPES)) {
+                if (!(out.slots[k] > 0) || hasSlot(k)) continue;
+                const id = types.find(hasType) || types[0];
+                out.vt[id] = (out.vt[id] || 0) + out.slots[k];
+                out.vtCaptions[id] = VT_CAPTION[id];
+                delete out.slots[k];
+            }
+            return out;
+        }
+
         // Trained personnel -> the vehicle whose whole crew has that training, and
         // its minimum crew. "2x Verzorger" = 1 DB-VZ (2 to 4 Verzorgers on board).
         // Keyed by the name in "Missende personeel" and by the einsaetze.json key.
@@ -189,7 +213,8 @@ MKS.module({
         const personnelFor = (name) => PERSONNEL.find((p) => p.names.includes(String(name).toLowerCase().trim()));
         const VT_CAPTION = { 64: 'ME Aanhoudingseenheid', 77: 'KW-boot', 80: 'SAR-heli', 84: 'Waterwerper', 85: 'FBO-Heli', 124: 'DB-PC-LOG', 129: 'DB-TDV', 87: 'DA-LA-NB', 90: 'TS-STH', 91: 'HVH-STH', 93: 'TS-USAR', 94: 'VW-USAR', 97: 'DB–Speurhonden', 99: 'DB-VOA',
             100: 'GGB', 101: 'NHT', 116: 'DB-Explosievenhonden', 117: 'DB-Explosievenduikers', 118: 'BA-DDG', 119: 'DB-TEV', 128: 'DB-DRONE',
-            145: 'OvD-ICB', 146: 'VW-VZ-ICB', 148: 'GM-ICB', 86: 'DB-Handcrew', 122: 'DB-AH', 135: 'DB-GS', 140: 'DB-BO' };
+            145: 'OvD-ICB', 146: 'VW-VZ-ICB', 148: 'GM-ICB', 86: 'DB-Handcrew', 122: 'DB-AH', 135: 'DB-GS', 140: 'DB-BO',
+            157: 'DB-BRB', 158: 'Blusboot', 159: 'BMH-BRB' };
 
         // Names the game uses in "Benodigde X" and in the red "Missende voertuigen"
         // box -> requirement key. Solved from 229 help pages against /einsaetze.json.
@@ -224,6 +249,8 @@ MKS.module({
             'db-explosievenhonden': 'bomb_disposal_dogs', 'vw-vz-icb': 'railway_recovery', 'bm-vths of bu-vths': 'railway_electric_response',
             'gm-icb': 'railway_material', 'ts-usar': 'search_and_rescue_engine', 'hsh-icb of vw-hs': 'railway_fire_equipment_container',
             'eod eenheid': 'bomb_disposal', 'rc-explosievenrobot': 'bomb_disposal_robot', 'db-explosievenduikers': 'bomb_disposal_diver', 'ba-ddg': 'bomb_disposal_boat',
+            'db-brb, rc-bu-brb of bmh-brb': 'fire_extinguisher_robot', 'blusrobot': 'fire_extinguisher_robot', 'blusrobots': 'fire_extinguisher_robot',
+            'blusboot': 'fire_boat', 'blusboten': 'fire_boat',
             // Seen only in the red box.
             'verzorgingseenheden': 'care_service', 'officier van dienst brandweer': 'battalion_chief_vehicles',
             'hoofd officier van dienst': 'mobile_command_vehicles', 'ab': 'mobile_air_vehicles',
@@ -264,7 +291,7 @@ MKS.module({
             "SB-IB": 131, "AS": 132, "TS-IB": 133, "GSH": 134, "DB-GS": 135, "GPH": 136, "DB-GP": 137, "BOH-DC": 138, "TS-BO": 139,
             "DB-BO": 140, "GOH-DC": 141, "TS-GO": 142, "DB-GO": 143, "DB-ICB": 144, "OvD-ICB": 145, "VW-VZ-ICB": 146,
             "HA-ICB": 147, "GM-ICB": 148, "HSH-ICB": 149, "VW-HS": 150, "BM-VTHS": 151, "TS-Spoor": 152, "DB-RI": 153, "RIA": 154,
-            "DB-VI": 155, "VIA": 156
+            "DB-VI": 155, "VIA": 156, "DB-BRB": 157, "Blusboot": 158, "BMH-BRB": 159
         };
 
         // Long drives of the last 7 days: [lat, lon, time, vehicle type, km, credits].
@@ -699,6 +726,9 @@ MKS.module({
                         return;
                     }
                 }
+                plan = slotsToTypes(plan,
+                    (k) => (W.aao_types || []).some((t) => t[0] === k) || !!document.querySelector(`input.vehicle_checkbox[${k}]`),
+                    (id) => !!document.querySelector(`input.vehicle_checkbox[vehicle_type_id="${id}"]`));
                 if (pastDriving && driving) {
                     // The red box only counts vehicles that arrived: each vehicle on its way
                     // (anyone's) takes one need it fits off the list. Types we do not have
@@ -997,7 +1027,7 @@ MKS.module({
                         : c.getAttribute(k) != null && c.getAttribute(k) !== '0')).length;
                     if (want[k] - got > 0 && (avail[k] || 0) <= got) missing[k] = want[k] - got;
                 }
-                report('sending', { mode, n: picked.length, km: far, short: shortage ? fewer(shortage) : '', shortText: shortage, note: ovdgNote, ids: picked.map((c) => c.value), longDrives, missing, caps });
+                report('sending', { seen: Object.fromEntries(Object.entries(avail).map(([k, n]) => [k, n - (want[k] || 0)])), mode, n: picked.length, km: far, short: shortage ? fewer(shortage) : '', shortText: shortage, note: ovdgNote, ids: picked.map((c) => c.value), longDrives, missing, caps });
                 btn.click();
             } catch (e) {
                 ctx.err(e);
@@ -1274,6 +1304,35 @@ MKS.module({
             try { saved = JSON.parse(sessionStorage.getItem(SESSION_KEY)); } catch (e) { saved = null; }
             saved = saved || {};
             const tried = new Map(saved.tried || []); // mission id or v<vehicle id> -> time of last attempt
+            // Missions skipped for a shortage: id -> { n: skips in a row, at, miss: { key: need } }.
+            // Each skip waits twice as long, until another job sees the missing units free.
+            const shortOf = new Map();
+            const SHORT_MAX_MIN = 30;
+            function noteShort(id, res) {
+                const seen = res.avail || res.seen;
+                if (seen) {
+                    for (const [wid, w] of shortOf) {
+                        const keys = Object.keys(w.miss);
+                        if (wid === id || !keys.length || !keys.every((k) => seen[k] >= w.miss[k])) continue;
+                        // Free again: back to the normal wait, counted from its last try.
+                        tried.set(wid, Math.min(tried.get(wid) || 0, w.at));
+                        shortOf.delete(wid);
+                    }
+                }
+                if (res.result !== 'skip' || res.held || !res.avail || !res.want) {
+                    if (res.result === 'sent' || res.result === 'unconfirmed' || res.emptyList) shortOf.delete(id);
+                    return;
+                }
+                const miss = {};
+                for (const [k, n] of Object.entries(res.want)) if ((res.avail[k] || 0) < n) miss[k] = n;
+                if (!Object.keys(miss).length) return; // too far away, not too few
+                const n = ((shortOf.get(id) || {}).n || 0) + 1;
+                shortOf.set(id, { n, at: Date.now(), miss });
+                if (shortOf.size > 1000) shortOf.delete(shortOf.keys().next().value);
+                if (holds.has(id)) return; // a big mission holding units looks again every minute
+                const wait = Math.max(ctx.cfg.retryMin, Math.min(SHORT_MAX_MIN, ctx.cfg.retryMin * 2 ** (n - 1)));
+                tried.set(id, Date.now() + (wait - ctx.cfg.retryMin) * 60000);
+            }
             // The quick lane's own "leave it for a while" (after a send, or while units drive
             // there). Kept apart from tried: when such a mission turns red (its patient needs an
             // ambulance), the main round must not be held back too.
@@ -1946,7 +2005,30 @@ MKS.module({
                     reloadWhenIdle();
                     return;
                 }
-                stop('Gestopt na 3 fouten op rij. Zie logboek.');
+                pause('3 fouten op rij, zie logboek');
+            }
+            // Something went wrong: stop, and start again by itself after 10 minutes, then 20,
+            // 40, 60. An hour without trouble starts the count over. Stop cancels it.
+            let restartTimer = null, pauses = 0, pausedAt = 0;
+            function pause(why) {
+                if (!ctx.cfg.autoStart) { stop(`Gestopt: ${why}`); return; }
+                if (Date.now() - pausedAt > 2 * 3600000) pauses = 0;
+                pausedAt = Date.now();
+                const min = Math.min(60, 10 * 2 ** pauses++);
+                stop(`Pauze van ${min} minuten: ${why}. Gaat daarna vanzelf verder.`);
+                clearTimeout(restartTimer);
+                restartTimer = setTimeout(() => { if (ctx.cfg.autoStart) start(true); }, min * 60000);
+            }
+            // Stopped by the player: stays off, also after a reload, until they press Start.
+            const OFF_KEY = 'mks.autoDispatch.stoppedByUser';
+            function userStop() {
+                clearTimeout(restartTimer);
+                GM_setValue(OFF_KEY, true);
+                if (running) stop(); else status('Gestopt.', 'idle');
+            }
+            function userStart() {
+                GM_setValue(OFF_KEY, false);
+                start();
             }
 
             // A game page that stays open for hours gets slow and heavy. Reload
@@ -2084,6 +2166,7 @@ MKS.module({
                     const vt = c.getAttribute('vehicle_type_id');
                     if (vtId) return vt === String(vtId);
                     if (own.has(vt)) return false; // kept for their own job (TS-BO, TS-GO, …)
+                    if (UNIT_TYPES[key] && UNIT_TYPES[key][0] === vt) return true;
                     return Number(c.getAttribute(key)) > 0;
                 }).map((c) => ({ c, km: Number(c.getAttribute('data-distance')) || 0 }))
                     .filter((x) => x.km <= (AIR_TYPES.has(x.c.getAttribute('vehicle_type_id')) ? ctx.cfg.airKm : ctx.cfg.maxKm))
@@ -2177,8 +2260,12 @@ MKS.module({
                             // minutes instead of opening it again every minute.
                             if (res.result === 'sent' || res.result === 'unconfirmed') quickHold.set(id, Date.now() + 20 * 60000);
                             // Waiting for a free MICU (Interfacilitair Transport): look again in 10 minutes,
-                            // not every round (49 such missions made 285 skips in one afternoon).
-                            else if (res.result === 'skip' && /MICU/.test(String(res.reason || ''))) quickHold.set(id, Date.now() + 10 * 60000);
+                            // then 20, 40 and 60 (every 10 minutes still made 215 skips in 8 hours).
+                            else if (res.result === 'skip' && /MICU/.test(String(res.reason || ''))) {
+                                const k = quickEmpty.get(id) || 0;
+                                quickEmpty.set(id, k + 1);
+                                quickHold.set(id, Date.now() + Math.min(60, 10 * 2 ** k) * 60000);
+                            }
                             else if (res.result === 'wait' || /niets te sturen|al voertuigen ter plaatse/.test(String(res.reason || ''))) {
                                 const k = quickEmpty.get(id) || 0;
                                 quickEmpty.set(id, k + 1);
@@ -2211,8 +2298,9 @@ MKS.module({
 
             // The patient loop: its own hidden window for started missions that only wait for
             // patient care (patientOnly). cycle() leaves those alone; the mission the other
-            // loop is on right now (mainId / patientId) is skipped by both.
-            let patientBusy = false, patientTimer = null, patientKick = null, patientId = null, mainId = null;
+            // loop is on right now (mainIds / patientId) is skipped by both.
+            let patientBusy = false, patientTimer = null, patientKick = null, patientId = null;
+            const mainIds = new Set(); // missions the main windows are on right now
             const patientTried = new Map(); // mission id -> look again after
             async function patientCycle() {
                 if (!running || stopped || patientBusy || reloadWanted || !ctx.cfg.patients || !ctx.cfg.patientLane) return;
@@ -2222,7 +2310,7 @@ MKS.module({
                     const now = Date.now();
                     for (const [id, t] of patientTried) if (t < now - 3600000) patientTried.delete(id);
                     const todo = [...document.querySelectorAll('#mission_list .missionSideBarEntry[mission_type_id]')]
-                        .filter((e) => patientOnly(e) && e.getAttribute('mission_id') !== mainId && !((patientTried.get(e.getAttribute('mission_id')) || 0) > now))
+                        .filter((e) => patientOnly(e) && !mainIds.has(e.getAttribute('mission_id')) && !((patientTried.get(e.getAttribute('mission_id')) || 0) > now))
                         .filter((e) => !ctx.cfg.onlyVisible || getComputedStyle(e).display !== 'none')
                         .sort((a, b) => creditsOf(b) - creditsOf(a)).slice(0, 5);
                     for (const entry of todo) {
@@ -2231,7 +2319,7 @@ MKS.module({
                         while (sent.length && sent[0] < hourAgo) sent.shift();
                         if (sent.length + inFlight >= ctx.cfg.maxPerHour) return;
                         const id = entry.getAttribute('mission_id');
-                        if (id === mainId) continue;
+                        if (mainIds.has(id)) continue;
                         const name = titleOf(entry);
                         const credits = creditsOf(entry);
                         const lat = Number(entry.getAttribute('latitude')), lon = Number(entry.getAttribute('longitude'));
@@ -2455,22 +2543,32 @@ MKS.module({
                     let req = await loadMissions();
                     const list = candidates();
                     const cellRuns = new Map();
-                    for (const entry of list) {
+                    // Several hidden windows side by side, each taking the next mission from the
+                    // one list. claimCars() keeps two of them from sending the same vehicle.
+                    const lane = async (k) => {
+                    await sleep(k * 2000); // not all pages loading at the same moment
+                    while (list.length) {
                         // A round over many missions takes minutes: answer new
                         // transport requests in between, not only at the start.
-                        await transports();
-                        if (!running || stopped || reloadWanted) break;
+                        if (k === 0) await transports();
+                        if (!running || stopped || reloadWanted) return;
+                        const entry = list.shift();
+                        if (!entry) return; // another window took the last one
                         const hourAgo = Date.now() - 3600000;
                         while (sent.length && sent[0] < hourAgo) sent.shift();
-                        if (sent.length + inFlight >= ctx.cfg.maxPerHour) { status(`Maximum van ${ctx.cfg.maxPerHour} per uur bereikt, wacht…`, 'warn'); break; }
+                        if (sent.length + inFlight >= ctx.cfg.maxPerHour) { status(`Maximum van ${ctx.cfg.maxPerHour} per uur bereikt, wacht…`, 'warn'); return; }
 
                         const id = entry.getAttribute('mission_id');
                         const name = titleOf(entry);
                         const credits = creditsOf(entry);
                         const lat = Number(entry.getAttribute('latitude')), lon = Number(entry.getAttribute('longitude'));
-                        curPos = Number.isFinite(lat) && Number.isFinite(lon) ? [lat, lon] : null;
-                        curCredits = credits;
+                        const pos = Number.isFinite(lat) && Number.isFinite(lon) ? [lat, lon] : null;
+                        // For the shortage list: set again after every wait, the other windows use it too.
+                        const here = () => { curPos = pos; curCredits = credits; };
                         if (id === patientId) continue; // the patient window is on it right now
+                        // The list is made once per round, and a round can take minutes: a mission
+                        // that ended meanwhile needs no window (76 in 8 hours).
+                        if (!document.getElementById(`mission_${id}`)) { shortOf.delete(id); continue; }
                         tried.set(id, Date.now());
                         const patientText = ctx.cfg.patients ? sidebarPatients(entry) : '';
                         const red = ctx.cfg.topUp && (sidebarMissing(entry) || patientText);
@@ -2489,7 +2587,7 @@ MKS.module({
                             status(`Bezig: ${name}`, 'busy');
                             const res = await runJob({ id, token: Date.now(), single: true, avoid: avoidCars(), me: W.user_id != null ? String(W.user_id) : '',
                                 teamTypes: loadTeamTypes('single'), transport: ctx.cfg.transport, destCost: Number(ctx.cfg.destCost), destKm: Number(ctx.cfg.destKm), ownKm: Number(ctx.cfg.ownKm), release: ctx.cfg.release, anyDept: ctx.cfg.anyDept });
-                            recordEvent({ kind: 'mission', single: true, id, name, type: keyOf(entry), credits, pos: curPos, result: res.result, mode: res.mode, km: res.km, car: res.car || undefined, reason: res.reason });
+                            recordEvent({ kind: 'mission', single: true, id, name, type: keyOf(entry), credits, pos, result: res.result, mode: res.mode, km: res.km, car: res.car || undefined, reason: res.reason });
                             if (res.result === 'sent' || res.result === 'unconfirmed') {
                                 if (res.mode === 'cell') { stats.transports++; tried.set(id, Date.now() - ctx.cfg.retryMin * 60000 + 60000); } else { stats.sent++; sent.push(Date.now()); }
                                 errorStreak = 0;
@@ -2504,7 +2602,7 @@ MKS.module({
                             } else {
                                 stats.errors++;
                                 addLog(name, `fout: ${res.reason}`, 'error');
-                                if (++errorStreak >= 3) { threeErrors(res.reason); break; }
+                                if (++errorStreak >= 3) { threeErrors(res.reason); return; }
                             }
                             await sleep(ctx.cfg.pauseSec * 1000);
                             continue;
@@ -2518,6 +2616,7 @@ MKS.module({
                         if (amb0 && !PATIENT_VT[entry.getAttribute('mission_type_id')]) p.slots.rtw = Math.max(Number(p.slots.rtw) || 0, amb0);
                         // With a red box the worker sends only what that box lists, so
                         // unknown full requirements do not matter.
+                        here();
                         if (!r && !red) {
                             stats.skipped++;
                             addNeed('other', 'Onbekend inzettype (inzetgegevens vernieuwen)', 0, id, name);
@@ -2534,20 +2633,24 @@ MKS.module({
                         }
 
                         status(`Bezig: ${name}`, 'busy');
-                        mainId = id;
+                        mainIds.add(id);
                         const res = await runJob({ id, token: Date.now(), slots: p.slots, vt: p.vt, vtCaptions: p.vtCaptions,
                             maxKm: ctx.cfg.maxKm, airKm: ctx.cfg.airKm, needAll: ctx.cfg.needAll, patients: ctx.cfg.patients, patientText, topUp: ctx.cfg.topUp,
                             ignoreShort: String(ctx.cfg.ignoreShort || '').split(',').map((s) => s.trim()).filter(Boolean),
                             bigPatients: Number(ctx.cfg.bigPatients) || 0, reserved: reservedFor(id, credits, true), ownJobOnly: ownJobOnly(),
-                            ovdgFrom: Number(ctx.cfg.ovdgFrom) || 0, avoid: avoidCars(), transport: ctx.cfg.transport, destCost: Number(ctx.cfg.destCost), destKm: Number(ctx.cfg.destKm), ownKm: Number(ctx.cfg.ownKm), release: ctx.cfg.release, anyDept: ctx.cfg.anyDept, patientVt: PATIENT_VT[entry.getAttribute('mission_type_id')], noRedirect: Object.keys(redirectedIds()), optionalAmb: !!amb0 }).finally(() => { mainId = null; });
+                            ovdgFrom: Number(ctx.cfg.ovdgFrom) || 0, avoid: avoidCars(), transport: ctx.cfg.transport, destCost: Number(ctx.cfg.destCost), destKm: Number(ctx.cfg.destKm), ownKm: Number(ctx.cfg.ownKm), release: ctx.cfg.release, anyDept: ctx.cfg.anyDept, patientVt: PATIENT_VT[entry.getAttribute('mission_type_id')], noRedirect: Object.keys(redirectedIds()), optionalAmb: !!amb0 }).finally(() => { mainIds.delete(id); });
+                        here();
                         // Sent short (needAll off) or skipped: both say what to buy.
                         if (!isPlanned(entry)) recordResult(res, id, name);
-                        recordEvent({ kind: 'mission', id, name, type: keyOf(entry), credits, pos: curPos, result: res.result, mode: res.mode, n: res.n, km: res.km,
+                        recordEvent({ kind: 'mission', id, name, type: keyOf(entry), credits, pos, result: res.result, mode: res.mode, n: res.n, km: res.km,
                             reason: res.reason, short: res.shortText ? fewer(res.shortText) : undefined, far: res.farTypes, held: res.held || undefined,
                             ...(res.result === 'skip' && res.want ? { avail: res.avail, want: res.want } : {}) });
-                        if (res.mode !== 'cell' && !isPlanned(entry)) updateHold(id, name, credits, res);
+                        if (res.mode !== 'cell' && !isPlanned(entry)) {
+                            updateHold(id, name, credits, res);
+                            noteShort(id, res);
+                        }
                         if (res.emptyList) tried.set(id, Date.now() + (res.finished ? 6 * 3600000 : 20 * 60000)); // finished: never again; else in about 20 minutes
-                        if (res.result === 'sent' || res.result === 'unconfirmed') recordLongDrives(curPos, res.longDrives, credits);
+                        if (res.result === 'sent' || res.result === 'unconfirmed') recordLongDrives(pos, res.longDrives, credits);
                         if (res.mode === 'cell' && (res.result === 'sent' || res.result === 'unconfirmed')) {
                             // More cars with arrestants: the next one in a minute.
                             stats.transports++;
@@ -2557,7 +2660,7 @@ MKS.module({
                             // can take many minutes). A release frees them all.
                             const runs = (cellRuns.get(id) || 0) + 1;
                             cellRuns.set(id, runs);
-                            if (!res.release && runs < 6) list.splice(list.indexOf(entry) + 1, 0, entry);
+                            if (!res.release && runs < 6) list.unshift(entry);
                             const where = res.release ? res.dest
                                 : `naar ${res.dest}${isNaN(res.km) ? '' : `, ${Number(res.km).toFixed(1)} km`}${res.cost ? `, ${res.cost}%` : ''}${res.noDept ? ', zonder afdeling' : ''}`;
                             addLog(name, `arrestanten ${res.car}: ${res.result === 'sent' ? '' : '(niet bevestigd) '}${where}`, res.release ? 'warn' : 'ok');
@@ -2583,14 +2686,20 @@ MKS.module({
                         } else {
                             stats.errors++;
                             addLog(name, `fout: ${res.reason}`, 'error');
-                            if (++errorStreak >= 3) { threeErrors(res.reason); break; }
+                            if (++errorStreak >= 3) { threeErrors(res.reason); return; }
                         }
                         await sleep(ctx.cfg.pauseSec * 1000);
                     }
+                    };
+                    const lanes = Math.max(1, Math.min(4, Number(ctx.cfg.mainWindows) || 1));
+                    // Wait for all of them, also when one fails: a round is only over when no window is busy.
+                    const ends = await Promise.allSettled(Array.from({ length: lanes }, (_, k) => lane(k)));
+                    const failed = ends.find((x) => x.status === 'rejected');
+                    if (failed) throw failed.reason;
                     if (running) status();
                 } catch (e) {
                     ctx.err(e);
-                    stop(`Gestopt: ${e.message}`);
+                    pause(e.message);
                 } finally {
                     busy = false;
                     saveSession();
@@ -2614,6 +2723,7 @@ MKS.module({
                     if (!resumed) alert('Automatisch alarmeren draait al in een ander tabblad. Stop het daar eerst.');
                     return;
                 }
+                clearTimeout(restartTimer);
                 running = true;
                 errorStreak = 0;
                 takeLock();
@@ -2666,8 +2776,8 @@ MKS.module({
             btn.style.marginLeft = '4px';
             btn.onclick = (ev) => {
                 ev.preventDefault();
-                if (running) stop();
-                else if (confirm('Automatisch alarmeren starten?\n\nHet script alarmeert je nieuwe inzetten met echte voertuigen tot je op Stop klikt.')) start();
+                if (running) userStop();
+                else if (confirm('Automatisch alarmeren starten?\n\nHet script alarmeert je nieuwe inzetten met echte voertuigen tot je op Stop klikt.')) userStart();
             };
             if (row) row.appendChild(btn);
             function paint() {
@@ -2678,9 +2788,9 @@ MKS.module({
             }
 
             ctx.actions([
-                { label: 'Start', kind: 'primary', run: start,
+                { label: 'Start', kind: 'primary', run: userStart,
                     confirm: 'Automatisch alarmeren starten?\n\nHet script alarmeert je nieuwe inzetten met echte voertuigen tot je op Stop klikt.' },
-                { label: 'Stop', kind: 'danger', run: () => stop() },
+                { label: 'Stop', kind: 'danger', run: userStop },
                 { label: 'Inzetgegevens vernieuwen', run: async () => {
                     missions = null;
                     GM_deleteValue(DATA_KEY);
@@ -2847,13 +2957,14 @@ MKS.module({
                 }
             });
             status();
-            if (saved.running) resume();
+            if (saved.running || (ctx.cfg.autoStart && !GM_getValue(OFF_KEY, false))) resume();
 
             return {
                 stop() {
                     // Turning the module off ends the session: no resume after a reload.
                     stopped = true;
                     running = false;
+                    clearTimeout(restartTimer);
                     clearInterval(timer);
                     clearInterval(teamTimer);
                     clearTimeout(teamKick);
