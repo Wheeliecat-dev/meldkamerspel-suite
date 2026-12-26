@@ -288,8 +288,8 @@ MKS.module({
 65 gw_wasserrettung|66 gw_wasserrettung|67 boot|68 gwl2wasser foam W:10000 P:1000 F:1000|69 gwl2wasser foam W:8000 P:1000 F:1000|76 gw_wasserrettung
 78 coastal_boat|79 coastal_boat|81 any_traffic_unit|82 any_traffic_unit|83 any_traffic_unit|88 wildfire_equipment|90 W:2000 P:2000|92 search_and_rescue
 93 W:2000 P:2000|98 traffic_patrol fustw|104 car_carrier:2|105 car_carrier_large|106 car_carrier:2|107 car_carrier_large|108 car_carrier:2|109 car_carrier_large
-110 military_police fustw|111 military_police fustw|113 bomb_disposal|114 bomb_disposal|120 care_service|128 drone_police|130 industrial_response_engine
-131 industrial_response_engine|132 industrial_response_engine gwl2wasser foam P:5000 F:1000|133 industrial_response_fire_engine gwl2wasser foam fire W:2000 P:1000 F:200
+110 military_police fustw|111 military_police fustw|113 bomb_disposal|114 bomb_disposal|120 care_service|128 drone_police|130 industrial_response_engine gwl2wasser W:3000
+131 industrial_response_engine W:20000|132 industrial_response_engine gwl2wasser foam P:5000 F:1000|133 industrial_response_fire_engine gwl2wasser foam fire W:2000 P:1000 F:200
 134 hazard_response_material|135 hazard_response_material|136 hazard_response_suits|137 hazard_response_suits|139 hazard_response_disinfection fire W:2000 P:1500
 140 hazard_response_disinfection|142 hazard_response_disinfection_large fire W:2000|143 hazard_response_disinfection_large|144 railway_fire_engine
 149 railway_fire_equipment_container|150 railway_fire_equipment_container|151 railway_electric_response|152 railway_fire_engine|153 thatched_firefighting
@@ -345,10 +345,12 @@ MKS.module({
             industrial_response_engine: 'SB-BA, SB-IB of AS', thatched_firefighting: 'DB-RI of RIA', livestock_hoist: 'DB-VI of VIA', foam: 'Schuimblusvoertuigen (SB, SBH of SBA)',
             nef: 'MMT-Auto of Lifeliner', kdow_orgl: 'Officier van Dienst - Geneeskunde', military_police: 'KMAR Eenheden', gefkw: 'DB-AV', at_c: 'AT-Commandant', at_o: 'AT-Operator', at_m: 'AT-Materiaalwagen',
             police_motorcycle: 'Dienstmotor Politie', polizeihubschrauber: 'Politiehelikopter', drone_police: 'DB-DRONE', fire_boat: 'Blusboot',
+            brush_truck: 'Tankautospuit (terreinvaardig)', wildfire_equipment: 'Natuurbrandbestrijding uitrusting',
             wasser_amount: 'Water', foam_amount: 'SVM', water_damage_pump_value: 'Pompcapaciteit' };
         const NAME_OF_TYPE = {};
         for (const [n, id] of Object.entries(VT_NAMES)) if (!NAME_OF_TYPE[id]) NAME_OF_TYPE[id] = n;
-        const caption = (key) => (key.startsWith('vt:') ? VT_CAPTION[key.slice(3)] || NAME_OF_TYPE[key.slice(3)] || key : CAPTION[key] || key);
+        const caption = (key) => (key.startsWith('vt:') ? VT_CAPTION[key.slice(3)] || NAME_OF_TYPE[key.slice(3)] || key
+            : CAPTION[key] || NAME_OF_TYPE[Object.keys(ABIL).find((id) => ABIL[id][key])] || key);
 
         /* ------------------------------------------------------------------------
          * NEEDS: a mission (requirements or red text) -> { need: { key: n }, ... }
@@ -697,7 +699,11 @@ MKS.module({
          * ------------------------------------------------------------------ */
         const fleet = new Map(); // id -> { id, type, building, fms, target, since, sentAt, tow, noAao, name }
         let buildings = new Map(), buildingsAt = 0, fleetAt = 0;
-        const benched = new Map(); // vehicle id -> { until, n }: did not leave when sent
+        // Vehicle id -> { until, n }: did not leave when sent, mostly because the station has no
+        // crew left. Kept over a reload, or every reload tries them all again.
+        const BENCH_KEY = 'mks.autoDispatch2.benched.v1';
+        const benched = new Map(store.get(BENCH_KEY, []).filter(([, b]) => b.until > Date.now() - 6 * 3600000));
+        const saveBench = () => store.set(BENCH_KEY, [...benched].filter(([, b]) => b.until > Date.now() - 6 * 3600000));
         async function loadFleet() {
             if (Date.now() - buildingsAt > 30 * 60000) {
                 const list = await (await request('/api/buildings')).json();
@@ -913,19 +919,31 @@ MKS.module({
                 // Same status as before the order and never heard from: it did not go.
                 const stayed = o.ids.filter((v) => { const x = fleet.get(v); return x && x.fms === x.was && !x.moved && x.target !== id; });
                 for (const v of [...o.ids, ...o.trucks]) { const x = fleet.get(v); if (x) x.sentAt = 0; }
-                if (!stayed.length) { failed.delete(id); continue; }
+                const none = stayed.length === o.ids.length;
+                if (!none) for (const v of o.ids) if (!stayed.includes(v)) benched.delete(v);
+                if (!stayed.length) { failed.delete(id); saveBench(); continue; }
                 for (const v of stayed) {
                     const n = ((benched.get(v) || {}).n || 0) + 1;
                     benched.set(v, { n, until: Date.now() + Math.min(240, 10 * 2 ** (n - 1)) * 60000 });
                 }
+                // Others left, so the order itself was fine and this station is out of crew: the
+                // same vehicles still at home there would not leave either.
+                if (!none) {
+                    const same = new Set(stayed.map((v) => `${fleet.get(v).building}|${fleet.get(v).type}`));
+                    for (const x of fleet.values()) {
+                        if ((x.fms === 1 || x.fms === 2) && !x.sentAt && !((benched.get(x.id) || {}).until > Date.now()) && same.has(`${x.building}|${x.type}`)) {
+                            benched.set(x.id, { n: (benched.get(x.id) || {}).n || 0, until: Date.now() + 10 * 60000 });
+                        }
+                    }
+                }
                 stats.failed++;
-                const none = stayed.length === o.ids.length;
                 if (none && o.ids.length > 1 && !o.form) {
                     useForm = true;
                     stayed.forEach((v) => benched.delete(v));
                 }
+                saveBench();
                 if (none) { const n = ((failed.get(id) || {}).n || 0) + 1; failed.set(id, { n, until: n > 1 ? Date.now() + Math.min(60, 5 * n) * 60000 : 0 }); }
-                addLog(o.m.name, `${stayed.length} van ${o.ids.length} voertuig(en) niet vertrokken`, 'warn');
+                addLog(o.m.name, `${stayed.length} van ${o.ids.length} voertuig(en) niet vertrokken, waarschijnlijk geen personeel vrij op de post`, 'warn');
                 recordEvent({ kind: 'mission', v: 2, result: 'stayed', id, name: o.m.name, type: o.m.key, credits: o.m.credits, form: o.form || undefined,
                     vehicles: stayed.slice(0, 10).map((v) => `${v}/${fleet.get(v).type}`) });
             }
@@ -1230,7 +1248,8 @@ MKS.module({
             const now = Date.now(), ids = new Set(blocked.map((b) => b.m.id));
             for (const id of firstShort.keys()) if (!ids.has(id)) firstShort.delete(id);
             for (const b of blocked) {
-                if (b.m.planned) continue;
+                // Team events ask for hundreds of vehicles: not a reason to buy.
+                if (b.m.planned || b.m.kind === 'event') continue;
                 if (!firstShort.has(b.m.id)) firstShort.set(b.m.id, now);
                 if (now - firstShort.get(b.m.id) < 120000) continue;
                 for (const [k, n] of Object.entries(b.short)) if (!E.AMOUNT.has(k)) addNeed(b.far[k] ? 'far' : 'short', E.caption(k), n, b.m);
@@ -1333,14 +1352,17 @@ MKS.module({
             const units = (o) => esc(Object.entries(o).map(([k, n]) => `${ctx.nl(n)}× ${E.caption(k)}`).join(', '));
             const kept = (last && last.kept) || [];
             // What the waiting missions are short of, by the credits that are waiting for it.
-            const lack = {};
+            const lack = {}, lackTeam = {};
             for (const b of (last && last.blocked) || []) {
+                const into = b.m.kind === 'event' ? lackTeam : lack;
                 for (const [k, n] of Object.entries(b.short)) {
-                    const x = lack[k] || (lack[k] = { missions: 0, units: 0, credits: 0 });
+                    const x = into[k] || (into[k] = { missions: 0, units: 0, credits: 0 });
                     x.missions++; x.units += n; x.credits += b.m.credits;
                 }
             }
-            const lacks = Object.entries(lack).sort((a, b) => b[1].credits - a[1].credits);
+            const lackTable = (o) => table(['Voertuig', 'Inzetten', 'Tekort', 'Credits'], Object.entries(o).sort((a, b) => b[1].credits - a[1].credits)
+                .map(([k, x]) => `<tr><td>${esc(E.caption(k))}</td><td class="mono">${x.missions}</td><td class="mono">${ctx.nl(x.units)}${k === 'wasser_amount' || k === 'foam_amount' ? ' L' : ''}</td><td class="mono"><b>${ctx.nl(x.credits)}</b></td></tr>`));
+            const lacks = Object.keys(lack), lacksTeam = Object.keys(lackTeam);
             el.innerHTML = `<div class="mks-tiles">
                     <div class="mks-tile"><div class="v">${stats.sent}</div><div class="k">gealarmeerd</div></div>
                     <div class="mks-tile"><div class="v">${stats.topUps}</div><div class="k">nagestuurd</div></div>
@@ -1349,8 +1371,10 @@ MKS.module({
                     <div class="mks-tile"><div class="v">${last ? last.blocked.length : 0}</div><div class="k">wacht op voertuigen</div></div>
                     <div class="mks-tile"><div class="v">${spawned1h()}</div><div class="k">nieuw afgelopen uur</div></div>
                 </div>
-                ${lacks.length ? ctx.fold('lack', 'Hier wachten credits op', `<p class="mks-note">Bovenaan staat het voertuig waar nu de meeste credits op wachten.</p>
-                    ${table(['Voertuig', 'Inzetten', 'Tekort', 'Credits'], lacks.map(([k, x]) => `<tr><td>${esc(E.caption(k))}</td><td class="mono">${x.missions}</td><td class="mono">${ctx.nl(x.units)}</td><td class="mono"><b>${ctx.nl(x.credits)}</b></td></tr>`))}`, { open: true, count: lacks.length }) : ''}
+                ${lacks.length ? ctx.fold('lack', 'Hier wachten credits op', `<p class="mks-note">Je eigen inzetten. Bovenaan staat het voertuig waar nu de meeste credits op wachten.</p>
+                    ${lackTable(lack)}`, { open: true, count: lacks.length }) : ''}
+                ${lacksTeam.length ? ctx.fold('lackTeam', 'Tekort voor teamevenementen', `<p class="mks-note">Telt niet mee voor Automatisch uitbreiden.</p>
+                    ${lackTable(lackTeam)}`, { count: lacksTeam.length }) : ''}
                 ${kept.length ? ctx.fold('kept', 'Bewaard voor een betere inzet', table(['Inzet', 'Credits', 'Bewaard', 'Wacht op'],
                     kept.map((k) => `<tr><td>${esc(k.m.name)}</td><td class="mono">${ctx.nl(k.m.credits)}</td><td>${units(k.keep)}</td><td>${units(k.short)}</td></tr>`)), { open: true, count: kept.length }) : ''}
                 ${log.length ? ctx.fold('log', 'Logboek', `<div class="mks-tblwrap"><table class="mks-tbl"><tbody>${log.map((l) => `<tr><td class="mks-tone ${tone[l.tone] || ''}"></td>

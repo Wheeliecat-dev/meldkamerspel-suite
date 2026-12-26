@@ -91,6 +91,12 @@ const tests = {
         const tow = E.compactMission({ requirements: {}, additional: { possible_crashed_car_max: 2 } });
         assert.strictEqual(E.plan({ missions: [mission('t', 500, tow.n)], vehicles: car(104, 3) }).sends[0].ids.length, 1);
     },
+    'water comes from fire trucks and tankers, wildfire needs have names'() {
+        assert.deepStrictEqual(['8', '34', '68', '130', '131'].map((x) => E.can(x, 'wasser_amount')), [2000, 15000, 10000, 3000, 20000]);
+        assert.strictEqual(E.plan({ missions: [mission('a', 5000, { wasser_amount: 17000 })], vehicles: [...car(8), ...car(34)] }).sends[0].ids.length, 2);
+        assert.ok(E.can('8', 'brush_truck') && !E.can('1', 'brush_truck'));
+        assert.ok(['brush_truck', 'wildfire_equipment'].every((k) => E.caption(k) !== k));
+    },
     'every requirement in the game data is known'() {
         const file = path.join(__dirname, '../research/missions.json');
         if (!fs.existsSync(file)) return;
