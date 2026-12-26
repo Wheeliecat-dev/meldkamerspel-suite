@@ -1,4 +1,4 @@
-/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261226100317 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
+/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261226101536 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
 
 /* eslint-disable no-console */
 /* ============================================================================
@@ -43,7 +43,7 @@ const MKS = (() => {
 
     const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const IS_TOP = window.top === window.self;
-    const VERSION = '1.7.0.20261226100317';
+    const VERSION = '1.7.0.20261226101536';
     const CHANNEL = 'beta';
     const STATE_KEY = 'mks.suite.v1';
     const LAST_KEY = 'mks.suite.lastView';
@@ -11326,14 +11326,15 @@ MKS.module({
                 + 'om de rest ("We benodigen: ambulance") en die gaan in de volgende rondes. 0 = uit.' },
         { key: 'onlyVisible', group: 'Voertuigen kiezen', label: 'Alleen zichtbare inzetten', type: 'bool', default: true,
             help: 'Je eigen inzetten die je met de missiefilters verbergt, worden overgeslagen. Teaminzetten gaan ook als ze verborgen zijn.' },
-        { key: 'mainWindows', group: 'Tempo', label: 'Grote ronde: vensters', type: 'number', default: 2, min: 1, max: 4, step: 1,
+        // New keys (was mainWindows/quickWindows), so an old saved count does not hold these back.
+        { key: 'mainLanes', group: 'Tempo', label: 'Grote ronde: vensters', type: 'number', default: 3, min: 1, max: 6, step: 1,
             help: 'Zoveel onzichtbare vensters werken tegelijk de lijst af, hoogste credits eerst. Eén venster doet ongeveer 160 inzetten per uur. '
                 + 'Meer vensters maken de pagina zwaarder.' },
         { key: 'quickLane', group: 'Extra rondes', label: 'Snelle baan voor kleine inzetten', type: 'bool', default: true,
             help: 'Een extra onzichtbaar venster voor kleine inzetten (onder de grens hieronder, één of twee voertuigen) en rode inzetten die nog maar zoveel missen, '
                 + 'elke paar seconden, los van de grote ronde door de hele lijst. Een auto die de ene kant net stuurde, kiest de andere niet.' },
         { key: 'quickMax', parent: 'quickLane', label: 'Snelle baan: tot', type: 'number', default: 1000, min: 0, max: 20000, step: 100, unit: 'credits' },
-        { key: 'quickWindows', parent: 'quickLane', label: 'Snelle baan: vensters', type: 'number', default: 2, min: 1, max: 3, step: 1,
+        { key: 'quickLanes', parent: 'quickLane', label: 'Snelle baan: vensters', type: 'number', default: 5, min: 1, max: 8, step: 1,
             help: 'Zoveel onzichtbare vensters werken tegelijk de kleine inzetten af.' },
         { key: 'quickUnits', parent: 'quickLane', label: 'Snelle baan: hooguit', type: 'number', default: 1, min: 1, max: 5, step: 1, unit: 'voertuig(en)' },
         { key: 'singleCar', group: 'Voertuigen kiezen', label: 'Eén voertuig per inzet', type: 'bool', default: false,
@@ -11357,7 +11358,7 @@ MKS.module({
         { key: 'pauseSec', parent: 'maxPerHour', label: 'Pauze tussen inzetten', type: 'number', default: 4, min: 1, max: 60, step: 1, unit: 'sec' },
         { key: 'scanSec', parent: 'maxPerHour', label: 'Lijst opnieuw bekijken', type: 'number', default: 20, min: 5, max: 300, step: 5, unit: 'sec' },
         { key: 'retryMin', parent: 'maxPerHour', label: 'Overgeslagen inzet opnieuw proberen na', type: 'number', default: 5, min: 1, max: 120, step: 1, unit: 'min' },
-        { key: 'maxPerHour', group: 'Tempo', label: 'Maximaal per uur', type: 'number', default: 500, min: 1, max: 2000, step: 10 },
+        { key: 'maxPerHour', group: 'Tempo', label: 'Maximaal per uur', type: 'number', default: 1000, min: 1, max: 2000, step: 10 },
         { key: 'transport', group: 'Spraakaanvragen', label: 'Spraakaanvragen afhandelen', type: 'bool', default: true,
             help: 'Patiënten naar het beste passende ziekenhuis, gevangenen naar de beste cel: goedkoopst, dan dichtstbij. '
                 + 'Volle, te dure of te verre bestemmingen en ziekenhuizen zonder de juiste afdeling vallen af.' },
@@ -13078,8 +13079,9 @@ MKS.module({
                 c.querySelectorAll('script, style, a').forEach((x) => x.remove());
                 return c.textContent.replace(/\s+/g, ' ').trim();
             }
-            // Found-object event (e.g. candies): claim any item exposed as #easter-egg-link.
-            // The game uses the same claim endpoint for the item's click; try once per mission.
+            // Found-object event (santa, candy, pumpkin, ...): the item next to the mission name is
+            // always #easter-egg-link, whatever the season. Its click POSTs to claim_found_object
+            // (the link's own href, ..._sync, only answers GET). Try once per mission.
             const foundObjectTried = new Set();
             function claimFoundObject(id, doc, name) {
                 if (!doc || foundObjectTried.has(String(id))) return;
@@ -13087,9 +13089,9 @@ MKS.module({
                 foundObjectTried.add(String(id));
                 name = name || missionTitle(doc);
                 const token = document.querySelector('meta[name=csrf-token]')?.content || '';
-                fetch(`/missions/${id}/claim_found_object_sync`, { method: 'POST', credentials: 'same-origin',
+                fetch(`/missions/${id}/claim_found_object`, { method: 'POST', credentials: 'same-origin',
                     headers: { 'X-CSRF-Token': token, 'X-Requested-With': 'XMLHttpRequest' } })
-                    .then((r) => addLog(name || `inzet ${id}`, r.ok ? 'snoepje gevonden' : `snoepje niet gelukt (${r.status})`, r.ok ? 'ok' : 'warn'))
+                    .then((r) => addLog(name || `inzet ${id}`, r.ok ? 'evenementvoorwerp gevonden' : `evenementvoorwerp ophalen niet gelukt (${r.status})`, r.ok ? 'ok' : 'warn'))
                     .catch(() => {});
             }
             function runFrame(job) {
@@ -13459,7 +13461,7 @@ MKS.module({
                     });
                     // Several hidden windows side by side, each taking the next mission from one
                     // queue (a few seconds apart so they do not load at the same moment).
-                    const lanes = Math.max(1, Math.min(3, Number(ctx.cfg.quickWindows) || 1));
+                    const lanes = Math.max(1, Math.min(8, Number(ctx.cfg.quickLanes) || 1));
                     const queue = list.slice(0, 10 * lanes);
                     await Promise.all(Array.from({ length: lanes }, (_, k) => (async () => {
                         await sleep(k * 1500);
@@ -13950,7 +13952,7 @@ MKS.module({
                         await sleep(ctx.cfg.pauseSec * 1000);
                     }
                     };
-                    const lanes = Math.max(1, Math.min(4, Number(ctx.cfg.mainWindows) || 1));
+                    const lanes = Math.max(1, Math.min(6, Number(ctx.cfg.mainLanes) || 1));
                     // Wait for all of them, also when one fails: a round is only over when no window is busy.
                     const ends = await Promise.allSettled(Array.from({ length: lanes }, (_, k) => lane(k)));
                     const failed = ends.find((x) => x.status === 'rejected');
@@ -14395,10 +14397,11 @@ MKS.module({
         + 'of een hoger level als de parkeerplaatsen vol zijn, en bouwt een nieuw gebouw op een echte post (Plaatsingsadvies) als er '
         + 'in de buurt geen geschikt gebouw is. Ook: ziekenhuisafdelingen en cellen die tekortkwamen, en personeelswerving op '
         + 'automatisch met doel 300 in elk gebouw. Koopt nooit een voertuig zonder opgeleid personeel ervoor, '
-        + 'betaalt nooit met coins en houdt altijd je buffer over. Eén aankoop tegelijk.',
+        + 'betaalt nooit met coins en houdt altijd je buffer over.',
     tagline: 'Gebruikt de tekortlijst van Automatisch alarmeren',
     warning: '<b>Dit geeft je credits uit, zonder dat jij elke aankoop ziet.</b> Gebouwen, uitbreidingen, levels en voertuigen '
         + 'kosten veel en zijn niet terug te draaien. Het houdt altijd de buffer over (standaard 100.000, instelbaar) en betaalt nooit met coins. '
+        + 'Heb je meer dan 5 miljoen boven de buffer, dan koopt en bouwt het achter elkaar door ("Doorkopen en bouwen vanaf"). '
         + 'Elke aankoop staat in het logboek. Automatisch spelen kan tegen de spelregels zijn; je account is je eigen risico.',
     confirmOn: 'Let op: deze module koopt automatisch gebouwen, uitbreidingen, levels en voertuigen met je credits.\n\n'
         + 'Dat kan niet ongedaan worden gemaakt. Het houdt je buffer over en gebruikt nooit coins.\n\nAanzetten?',
@@ -14411,7 +14414,10 @@ MKS.module({
         // Same keys as before, so saved values stay; only order, groups and texts changed.
         { group: 'Geld', key: 'buffer', label: 'Buffer (nooit uitgeven)', type: 'number', default: 100000, min: 0, max: 100000000, step: 10000, unit: 'credits',
             help: 'Zoveel blijft altijd staan. 0 = alles mag op.' },
-        { group: 'Geld', parent: 'buffer', key: 'intervalMin', label: 'Eén aankoop per', type: 'number', default: 3, min: 0.25, max: 120, step: 0.25, unit: 'min', help: 'Kleinste stap: 0,25 min (15 seconden). Een ronde die langer duurt, loopt gewoon eerst af.' },
+        { group: 'Geld', parent: 'buffer', key: 'intervalMin', label: 'Ronde elke', type: 'number', default: 3, min: 0.25, max: 120, step: 0.25, unit: 'min', help: 'Eén aankoop per ronde, of veel meer zolang je genoeg credits hebt (zie hieronder). Kleinste stap: 0,25 min (15 seconden).' },
+        { group: 'Geld', parent: 'buffer', key: 'richAt', label: 'Doorkopen en bouwen vanaf', type: 'number', default: 5000000, min: 0, max: 1000000000, step: 500000, unit: 'credits boven de buffer',
+            help: 'Heb je zoveel boven de buffer, dan koopt het alles wat zin heeft achter elkaar (tot 25 stappen per ronde, de volgende ronde start meteen), wacht het korter tussen '
+                + 'aankopen voor hetzelfde tekort, en bouwt het ook nieuwe posten, ook als de focus op tekorten aan staat. Daaronder gaat het weer één aankoop per ronde. 0 = uit.' },
 
         { group: 'Wat het mag kopen', key: 'hcFocus', label: 'Focus: alles naar ziekenhuizen en cellen', type: 'bool', default: false,
             help: 'Elke credit gaat naar ziekenhuizen (levels voor meer bedden, ontbrekende afdelingen) en cellen (celuitbreidingen bij politiebureaus), '
@@ -14419,7 +14425,7 @@ MKS.module({
         { group: 'Wat het mag kopen', key: 'lvlFocus', label: 'Focus: tekorten oplossen, ruimte voor specialisten', type: 'bool', default: false,
             help: 'Elke credit gaat eerst naar voertuigen die tekorten oplossen (OvD-B, Voorlichter, MMT, OvD-G, politieheli, …) bij je bestaande gebouwen: een vrije plek, '
                 + 'een level voor parkeerruimte, een uitbreiding of een opleiding, beste rendement eerst. Een level alleen als het voertuig er meteen daarna komt; '
-                + 'is er niets te doen, dan spaart hij. Nooit een nieuw gebouw en nooit voertuigen zonder tekort. '
+                + 'is er niets te doen, dan spaart hij. Geen nieuw gebouw (behalve boven "Doorkopen en bouwen vanaf") en nooit voertuigen zonder tekort. '
                 + 'Staat de ziekenhuis- en cellenfocus ook aan, dan gaat die eerst.' },
         { group: 'Wat het mag kopen', key: 'evenCover', label: 'Specialisten gelijkmatig spreiden', type: 'bool', default: true,
             help: 'Een specialist (OvD, Voorlichter, AGS, ME, USAR, …) komt bij het gebouw dat het verst van zo\'n voertuig af ligt, zodat je hele gebied gedekt is, '
@@ -14775,7 +14781,34 @@ MKS.module({
          * GAME ACCESS — credits only: every buying URL is checked for "coins".
          * ==================================================================== */
         const token = () => document.querySelector('meta[name="csrf-token"]')?.content || '';
-        async function getDoc(url) {
+        // Pages read this round are kept, so plans that look at the same building do not read it
+        // again; hit() drops what a change makes stale. At most 5 reads at once.
+        const docs = new Map();
+        let reading = 0;
+        const readQueue = [];
+        function getDoc(url) {
+            const c = docs.get(url);
+            if (c && Date.now() - c.at < 60000) return c.doc;
+            const doc = (async () => {
+                if (reading >= 5) await new Promise((go) => readQueue.push(go));
+                else reading++;
+                try { return await readDoc(url); } finally {
+                    const go = readQueue.shift();
+                    if (go) go(); else reading--;
+                }
+            })();
+            const entry = { at: Date.now(), doc };
+            docs.set(url, entry);
+            doc.catch(() => { if (docs.get(url) === entry) docs.delete(url); });
+            return doc;
+        }
+        // A change at one building only touches its own pages; a training or a crew change touches people everywhere.
+        function forget(url) {
+            const m = String(url).match(/^\/buildings\/(\d+)\/(?!education)/);
+            if (!m) { docs.clear(); return; }
+            for (const k of [...docs.keys()]) if (k === `/buildings/${m[1]}` || k.startsWith(`/buildings/${m[1]}/`)) docs.delete(k);
+        }
+        async function readDoc(url) {
             // A network hiccup ("Failed to fetch") is tried once more after a few seconds;
             // if it fails again the error says which page.
             let r;
@@ -14799,7 +14832,8 @@ MKS.module({
                 opts.headers = { 'X-CSRF-Token': token() };
                 opts.body = post === true ? new URLSearchParams({ authenticity_token: token() }) : post;
             }
-            const r = await fetch(url, opts);
+            let r;
+            try { r = await fetch(url, opts); } finally { forget(url); }
             if (!r.ok) throw new Error(`${url}: ${r.status}`);
             return r;
         }
@@ -14817,7 +14851,7 @@ MKS.module({
         const isSmall = (b) => !!b.small_building || [17, 18].includes(b.building_type);
         // Upgrading: still small for the API for a while, so no extension tries for 25 hours.
         const upgrading = (b) => Date.now() - ((state.upgrading || {})[b.id] || 0) < 25 * 3600000;
-        const upgradeStep = (b, se, why, extra = {}) => ({ label: `${b.caption} uitbouwen tot groot station (24 uur, ${why})`, cost: se.cost,
+        const upgradeStep = (b, se, why, extra = {}) => ({ label: `${b.caption} uitbouwen tot groot station (24 uur, ${why})`, cost: se.cost, site: b.id,
             run: () => hit(se.href, true), check: async () => !(await buildingInfo(b.id)).smallExpand,
             done: () => { state.upgrading = { ...(state.upgrading || {}), [b.id]: Date.now() }; }, ...extra });
         // Extensions that failed at a building: { "building:extension": { at, small } }. At a
@@ -14841,7 +14875,7 @@ MKS.module({
             } catch (e) { return ''; }
         }
         // An extension purchase: on failure, note whether the station being small is why.
-        const extStep = (b, ext, label, extra) => ({ label, cost: ext.cost,
+        const extStep = (b, ext, label, extra) => ({ label, cost: ext.cost, site: b.id,
             run: async () => { lastSaid = await gameSays(await hit(ext.href, true)); },
             check: async () => !(await buildingInfo(b.id)).exts.some((e) => e.id === ext.id),
             onFail: async () => {
@@ -15060,9 +15094,21 @@ MKS.module({
         let eduCache = null; // per round: training name -> { key, value, school, form }
         // The training's key ("care_service") and a school with a free classroom that gives it.
         async function education(name) {
+            // One shared load: several plans ask at the same time.
             if (!eduCache) {
-                eduCache = {};
-                for (const s of (await api('/api/buildings')).filter((b) => SCHOOL_TYPES.includes(b.building_type))) {
+                const load = loadEducations();
+                eduCache = load;
+                load.catch(() => { if (eduCache === load) eduCache = null; });
+            }
+            const cache = await eduCache;
+            const n = cleanEdu(name);
+            return cache[n] || { key: (state.eduKeys || {})[n] || null };
+        }
+        async function loadEducations() {
+                const cache = {};
+                const schools = (await api('/api/buildings')).filter((b) => SCHOOL_TYPES.includes(b.building_type));
+                await warm(schools.map((s) => `/buildings/${s.id}`));
+                for (const s of schools) {
                     const doc = await getDoc(`/buildings/${s.id}`);
                     const form = [...doc.forms].find((f) => /\/education$/.test(f.getAttribute('action') || ''));
                     if (!form) continue; // all classrooms in use
@@ -15071,23 +15117,23 @@ MKS.module({
                         const n = cleanEdu(o.textContent);
                         state.eduKeys = state.eduKeys || {};
                         state.eduKeys[n] = o.value.split(':')[0];
-                        if (!eduCache[n]) eduCache[n] = { key: o.value.split(':')[0], value: o.value, school: s.id, form };
+                        if (!cache[n]) cache[n] = { key: o.value.split(':')[0], value: o.value, school: s.id, form };
                     }
                 }
-                if (ctx.cfg.teamSchools) await teamEducation();
-            }
-            const n = cleanEdu(name);
-            return eduCache[n] || { key: (state.eduKeys || {})[n] || null };
+                if (ctx.cfg.teamSchools) await teamEducation(cache);
+                return cache;
         }
+        // Read pages ahead, side by side; a page that fails is reported by whoever needs it.
+        const warm = (urls) => Promise.all(urls.map((u) => getDoc(u).catch(() => null)));
         // Team schools, for trainings no own classroom gives: first a class a member opened
         // that is free and has seats ("Opengestelde opleidingen"), else a new class in a
         // team school (Team > Gebouwen), free and open for sign-up as long as the setting says.
-        async function teamEducation() {
+        async function teamEducation(cache) {
             try {
                 const list = await getDoc('/schoolings');
                 for (const a of list.querySelectorAll('a[href^="/schoolings/"]')) {
                     const n = cleanEdu(a.textContent.replace(/^[^-]+-\s*/, ''));
-                    if (eduCache[n] || !n) continue;
+                    if (cache[n] || !n) continue;
                     const doc = await getDoc(a.getAttribute('href'));
                     const form = [...doc.forms].find((f) => /\/schoolings\/\d+\/education$/.test(f.getAttribute('action') || ''));
                     const info = [...doc.querySelectorAll('.alert')].map((x) => x.textContent).join(' ');
@@ -15095,7 +15141,7 @@ MKS.module({
                     const cost = Number((info.match(/kosten bedragen ([\d.]+) Credits/i) || [])[1]);
                     if (!form || !free || cost !== 0) continue;
                     const key = (state.eduKeys || {})[n];
-                    if (key) eduCache[n] = { key, school: a.getAttribute('href'), join: form.getAttribute('action'), form, free, team: true };
+                    if (key) cache[n] = { key, school: a.getAttribute('href'), join: form.getAttribute('action'), form, free, team: true };
                 }
             } catch (e) { ctx.warn('team classes', e); }
             try {
@@ -15108,7 +15154,7 @@ MKS.module({
                         const n = cleanEdu(o.textContent);
                         state.eduKeys = state.eduKeys || {};
                         state.eduKeys[n] = o.value.split(':')[0];
-                        if (!eduCache[n]) eduCache[n] = { key: o.value.split(':')[0], value: o.value, school: s.id, form, team: true, caption: s.caption };
+                        if (!cache[n]) cache[n] = { key: o.value.split(':')[0], value: o.value, school: s.id, form, team: true, caption: s.caption };
                     }
                 }
             } catch (e) { ctx.warn('team schools', e); }
@@ -15235,9 +15281,14 @@ MKS.module({
         }
         // Free steps of running projects (training done? assign people), and the
         // paid step (level or vehicle) of the first one that is ready to buy.
-        async function advanceProjects(data) {
-            for (const p of [...projects()]) {
+        // todo: the projects still to look at this round; a next call goes on after the last step.
+        async function advanceProjects(data, todo = [...projects()]) {
+            await warm(todo.map((p) => (p.stage === 'train' || p.stage === 'prep' ? `/buildings/${p.building}/schooling_personal_select`
+                : p.stage === 'buy' || p.stage === 'grow' ? `/buildings/${p.building}` : null)).filter(Boolean));
+            while (todo.length) {
+                const p = todo.shift();
                 if (stopped) return null;
+                if (!projects().includes(p)) continue;
                 const b = data.byId[p.building];
                 if (NEVER_BUY.has(Number(p.vt))) {
                     state.projects = projects().filter((x) => x !== p);
@@ -15453,17 +15504,15 @@ MKS.module({
             for (const id of Object.keys(state.spots)) if (!ids.has(id)) delete state.spots[id];
             const todo = data.buildings.filter((b) => !NO_VEHICLES.has(b.building_type) && b.enabled !== false)
                 .sort((a, b) => ((state.spots[a.id] || {}).at || 0) - ((state.spots[b.id] || {}).at || 0)).slice(0, n);
-            for (const b of todo) {
-                if (stopped) return;
-                if (Date.now() - ((state.spots[b.id] || {}).at || 0) < 3600000) continue;
+            await Promise.all(todo.map(async (b) => {
+                if (stopped || Date.now() - ((state.spots[b.id] || {}).at || 0) < 3600000) return;
                 try {
                     const info = await buildingInfo(b.id);
                     if (info.max != null) state.spots[b.id] = { used: info.used, max: info.max, at: Date.now() };
                 } catch (e) { ctx.warn('spot scan', b.id, e); }
-                await sleep(300);
-            }
+            }));
         }
-        async function planSpots(cands, data) {
+        async function planSpots(cands, data, most = 3) {
             const out = [];
             const free = data.buildings.filter((b) => { const f = (state.spots || {})[b.id]; return f && f.max > f.used; });
             if (!free.length) return out;
@@ -15502,7 +15551,7 @@ MKS.module({
                     out.push({ ...buy, people, need: c.name, value, label: `lege plek: ${buy.label}`, ratio: value / Math.max(buy.cost, 2000) });
                     break; // one option per building
                 }
-                if (out.length >= 3) break;
+                if (out.length >= most) break;
             }
             return out;
         }
@@ -15511,20 +15560,22 @@ MKS.module({
          * (TST 4/5, ambulance, noodhulp) when the building's staff can crew it. Spots come
          * from scanSpots; the chosen building's page is read again before buying. */
         const FILL = [['fillFire', 8, [0, 17]], ['fillAmb', 16, [3, 13]], ['fillPol', 22, [5, 18]]];
-        async function planFill(data) {
+        // tried: buildings that cannot take one this round, for repeated calls.
+        async function planFill(data, tried = new Set()) {
             if (!ctx.cfg.fillSpots || !ctx.cfg.doVehicles) return null;
             const kinds = FILL.filter(([key, vt]) => ctx.cfg[key] && !(((state.cool || {})[`Opvullen: ${VT[vt][0]}`] || 0) > Date.now()));
             if (!kinds.length) return null;
-            await scanSpots(data, 30);
+            if (!data.scanned) { data.scanned = true; await scanSpots(data, 30); }
             const free = data.buildings.filter((b) => { const f = (state.spots || {})[b.id]; return f && f.max > f.used && b.enabled !== false; })
                 .sort((a, b) => (state.spots[b.id].max - state.spots[b.id].used) - (state.spots[a.id].max - state.spots[a.id].used));
             let read = 0;
             for (const b of free) {
                 const kind = kinds.find(([, , types]) => types.includes(b.building_type));
-                if (!kind || projects().some((p) => p.building === b.id)) continue;
+                if (!kind || tried.has(b.id) || projects().some((p) => p.building === b.id)) continue;
                 const vt = kind[1];
                 if (staffLeft(b, data) < crewOf(vt)) continue;
                 if (stopped || ++read > 10) break;
+                tried.add(b.id); // off again when something is bought here
                 const info = await buildingInfo(b.id);
                 state.spots[b.id] = { used: info.used, max: info.max, at: Date.now() };
                 if (info.used >= info.max) continue;
@@ -15533,6 +15584,7 @@ MKS.module({
                 if (staffLeft(b, data) - lag * crewOf(vt) < crewOf(vt)) continue;
                 const buy = await buyAction(b, { vt }, VT[vt], info, null);
                 if (buy.skip) { skipped.push(buy.skip); continue; }
+                tried.delete(b.id);
                 return { ...buy, fill: true, need: `Opvullen: ${VT[vt][0]}`, value: 0, ratio: 0, label: `lege plek opvullen: ${buy.label}` };
             }
             return null;
@@ -15856,14 +15908,21 @@ MKS.module({
          * placed at existing buildings: a free spot, a level for parking, an extension or a
          * training, whatever planVehicle finds. Never a new building, never filler vehicles.
          * The best credits-per-credit step first, like the normal ranking. */
+        // Plans for a list of needs, four worked out side by side, handed over in order.
+        async function* planned(list, plan) {
+            for (let i = 0; i < list.length; i += 4) {
+                const part = list.slice(i, i + 4);
+                const plans = await Promise.all(part.map(plan));
+                for (let k = 0; k < part.length; k++) yield [part[k], plans[k]];
+            }
+        }
         async function planLvlFocus(data) {
             const cands = applyCover(candidates(readNeeds()), data).filter((c) => c.kind === 'vehicle' && c.value > 0);
             const steps = [];
             let looked = 0;
-            for (const c of cands) {
+            for await (const [c, plan] of planned(cands, (x) => planVehicle(x, data))) {
                 if (stopped || steps.length >= 10 || looked >= 30) break;
                 looked++;
-                const plan = await planVehicle(c, data);
                 if (plan.skip) { skipped.push(plan.skip); continue; }
                 if (plan.newBuilding) { skipped.push(`${c.name}: zou een nieuw gebouw worden (focus: alleen bestaande posten)`); continue; }
                 steps.push({ ...plan, need: plan.need || c.name, value: c.value, ratio: c.value / Math.max(plan.cost, 2000), lvB: plan.building });
@@ -15950,7 +16009,7 @@ MKS.module({
                 for (const { b, d } of hosp) {
                     const lvl = await nextLevel(b.id);
                     if (!lvl) { why.push(`${b.caption}: hoogste level`); continue; }
-                    return { label: `level ${lvl.level} voor ${b.caption} (meer bedden, ${d.toFixed(1)} km van de patiënten)`, cost: lvl.cost,
+                    return { label: `level ${lvl.level} voor ${b.caption} (meer bedden, ${d.toFixed(1)} km van de patiënten)`, cost: lvl.cost, site: b.id,
                         run: () => hit(lvl.href), check: async () => { const n = await nextLevel(b.id); return !n || n.level > lvl.level; } };
                 }
             }
@@ -16095,7 +16154,7 @@ MKS.module({
                     const info = await buildingInfo(sb.id);
                     const ext = info.exts.find((e) => /klaslokaal/i.test(e.text) && e.cost);
                     if (ext && ctx.cfg.doExtensions) {
-                        plan = { label: `extra klaslokaal in ${sb.caption} (${why})`, cost: ext.cost,
+                        plan = { label: `extra klaslokaal in ${sb.caption} (${why})`, cost: ext.cost, site: sb.id,
                             run: () => hit(ext.href, true), check: async () => !(await buildingInfo(sb.id)).exts.some((e) => e.id === ext.id) };
                         break;
                     }
@@ -16287,7 +16346,7 @@ MKS.module({
                             const kind = { 17: 0, 18: 5, 13: 3 }[type] ?? type;
                             let nb = null;
                             for (let i = 0; i < 20 && !nb; i++) {
-                                try { nb = (await api('/api/buildings')).find((b) => !before.has(b.id) && (b.building_type === type || b.building_type === kind)); } catch (e) { /* server busy */ }
+                                try { nb = (await api('/api/buildings')).find((b) => !before.has(b.id) && km(posOf(b), best.at) < 1 && (b.building_type === type || b.building_type === kind)); } catch (e) { /* server busy */ }
                                 if (!nb) await sleep(3000);
                             }
                             if (g.vt == null) return; // hospital: nothing to buy for it
@@ -16336,12 +16395,15 @@ MKS.module({
                 run: async () => {
                     // Right before buying, the building list fresh from the game: another tab or
                     // another computer running this script may have built here meanwhile.
+                    const known = (msg) => Object.assign(new Error(msg), { known: true });
+                    // Bought a moment ago for another need: the list may not show it yet.
+                    if (recentSpots().some((o) => km(o, [post[0], post[1]]) < 0.3)) throw known(`niet gekocht: "${bname}" is net al gebouwd`);
                     const fresh = await api('/api/buildings');
                     const there = fresh.find((b) => km(posOf(b), [post[0], post[1]]) < 0.3 || norm(b.caption || '') === norm(bname));
                     if (there) {
                         state.recentSpots = [...(state.recentSpots || []), [post[0], post[1], Date.now(), post[2], 24 * 3600000]];
                         save();
-                        throw new Error(`niet gekocht: "${there.caption}" staat al op deze plek`);
+                        throw known(`niet gekocht: "${there.caption}" staat al op deze plek`);
                     }
                     const fd = new FormData(form);
                     fd.set('building[building_type]', String(type));
@@ -16376,7 +16438,8 @@ MKS.module({
                     for (let i = 0; i < 20; i++) {
                         try {
                             const now = await api('/api/buildings');
-                            if (now.length > data.buildings.length) return true;
+                            // (Not after an earlier build this round: that one can show up late.)
+                            if (!data.built && now.length > data.buildings.length) return true;
                             if (now.some((b) => km(posOf(b), [post[0], post[1]]) < 0.3 || norm(b.caption || '') === norm(bname))) return true;
                             const c = await api('/api/credits');
                             if (Number(c.credits_user_current) <= data.credits - cost * 0.9) return true;
@@ -16400,7 +16463,7 @@ MKS.module({
             if (!state.hireDay || state.hireDay.date !== day) state.hireDay = { date: day, done: [] };
             const done = new Set(state.hireDay.done);
             const target = ctx.cfg.hireTarget;
-            let n = 0;
+            let n = 0, started = 0, none = 0;
             for (const b of data.buildings) {
                 if (n >= 25 || stopped) break;
                 if (done.has(b.id) || NO_STAFF.has(b.building_type) || !('personal_count' in b)) continue;
@@ -16413,14 +16476,16 @@ MKS.module({
                         .map((a) => ({ href: a.getAttribute('href'), days: Number((a.getAttribute('href').match(/\/hire_do\/(\d+)$/) || [])[1]) }))
                         .filter((o) => o.days > 0 && !/coins/i.test(o.href))
                         .sort((x, y) => y.days - x.days);
-                    if (!opts.length) { addLog(`werving: ${b.caption} heeft geen gratis wervingsoptie`, 'warn'); continue; }
+                    if (!opts.length) { none++; continue; }
                     await hit(opts[0].href);
-                    addLog(`werving: ${b.caption} ${opts[0].days} dagen gestart (${b.personal_count}/${target} mensen)`, 'idle');
+                    started++;
                 } catch (e) {
                     addLog(`werving mislukt: ${b.caption} (${e.message})`, 'warn');
                 }
                 await sleep(800);
             }
+            // One line for all: a line per building pushed the purchases out of the log.
+            if (started || none) addLog(`werving: ${started} gebouw(en) gestart${none ? `, ${none} zonder gratis wervingsoptie` : ''}`, 'idle');
             state.hireDay.done = [...done];
             save();
         }
@@ -16534,8 +16599,13 @@ MKS.module({
             return `~${span} (${at})`;
         }
 
+        let recentBuys = [];
         async function loadData() {
             const [buildings, vehicles, credits] = await Promise.all([api('/api/buildings'), api('/api/vehicles'), api('/api/credits')]);
+            // Vehicles bought a moment ago that the list does not show yet: they need crew and give cover too.
+            const listed = new Set(vehicles.map((v) => String(v.id)));
+            recentBuys = recentBuys.filter((v) => Date.now() - v.at < 30 * 60000 && !listed.has(v.id));
+            vehicles.push(...recentBuys);
             const byId = Object.fromEntries(buildings.map((b) => [b.id, b]));
             // The oldest meldkamer is home: a new one elsewhere must not move the fallback spot for building.
             const ls = buildings.filter((b) => b.building_type === 1).sort((a, b) => a.id - b.id)[0] || buildings[0];
@@ -16815,6 +16885,114 @@ MKS.module({
             }
         }
 
+        // One step bought or started, checked and booked. true = done.
+        async function doStep(step, data) {
+            phase('kopen');
+            next = step;
+            ctx.status(`Bezig: ${step.label}`, { tone: 'busy', dock: true });
+            lastSaid = '';
+            let ok = false;
+            let why = {};
+            try {
+                await step.run();
+                // Checked on the game's pages: /api/buildings and /api/credits lag behind
+                // (tested: a bought level and ambulance only showed there later).
+                for (const ms of step.newBuilding ? [1500] : [500, 1500, 3000]) {
+                    await sleep(ms);
+                    docs.clear();
+                    ok = await step.check();
+                    if (ok) break;
+                }
+                if (!ok) why = (step.onFail && await step.onFail()) || {};
+            } catch (e) {
+                if (!e.known) ctx.err(e);
+                why = { known: e.known, note: e.message, threw: true };
+                ok = false;
+            }
+            if (step.hcB && state.hcScan) delete state.hcScan[step.hcB];
+            if (!ok) {
+                state.cool[step.need] = Date.now() + (why.threw ? 10 : 60) * 60000;
+                addLog(`niet gelukt: ${step.label}${lastSaid ? ` (spel: "${lastSaid}")` : ''}${why.note ? ` — ${why.note}` : ''}`, why.known ? 'warn' : 'error');
+                if (state.lastRound) state.lastRound.result = 'niet gelukt';
+                if (aiLast && aiLast.label === step.label) aiJournalOutcome(aiLast.jid, { result: 'failed', said: lastSaid || null });
+                // A failure the script understands (an extension a small station cannot
+                // have yet) is handled, not a reason to stop everything.
+                if (!why.known && ++failStreak >= 3) {
+                    failStreak = 0;
+                    pausedUntil = Date.now() + 30 * 60000;
+                    addLog('pauze van 30 minuten na 3 mislukte aankopen op rij, gaat daarna vanzelf verder', 'warn');
+                    ctx.status('Pauze van 30 minuten na 3 mislukte aankopen op rij. Gaat daarna vanzelf verder.', { tone: 'warn' });
+                }
+                return false;
+            }
+            failStreak = 0;
+            if (step.newBuilding || /^uitbreiding/.test(step.label)) unlocksAt = 0; // only buildings and extensions unlock missions
+            data.credits -= step.cost || 0;
+            if (step.newBuilding) data.built = true;
+            if (!step.cost) eduCache = null; // a classroom was taken
+            // A new building: plan its vehicle again soon, not after half an hour. With plenty
+            // of credits every need comes back soon (each purchase halves its value, see value7d).
+            // Growth has no wait: the next post may follow at once (recentSpots keeps it off this one).
+            if (!String(step.need).startsWith('Groei:') && !step.fill) state.cool[step.need] = Math.max(state.cool[step.need] || 0, Date.now() + (step.newBuilding || data.rich ? 5 : 30) * 60000);
+            if (step.cost) {
+                state.bought = state.bought || {};
+                const list = (state.bought[step.need] = (state.bought[step.need] || []).filter((x) => x > Date.now() - 7 * 86400000));
+                list.push(Date.now());
+            }
+            addLog(`${step.cost ? 'gekocht' : 'gestart'}: ${step.label}`, 'ok', step.cost);
+            if (aiLast && aiLast.label === step.label) aiJournalOutcome(aiLast.jid, { result: 'done', cost: step.cost });
+            ctx.status(`Gedaan: ${step.label}`, { tone: 'ok' });
+            if (state.lastRound) state.lastRound.result = 'gedaan';
+            // Training started: a new project. Vehicle bought for trained people
+            // (now, or the buy step of a project): find it and assign them next.
+            if (step.done) step.done();
+            for (const p of step.projects || []) if (!projects().includes(p)) projects().push(p);
+            const people = step.project && step.project.stage === 'buy' ? step.project.people : step.people;
+            if (step.project && step.project.stage === 'buy' && !(people && people.length)) {
+                state.projects = projects().filter((x) => x !== step.project);
+            }
+            if (step.before) {
+                const fresh = (await buildingInfo(step.building)).vehicleIds.filter((id) => !step.before.includes(id));
+                for (const id of fresh) {
+                    const v = { id: String(id), building_id: step.building, vehicle_type: step.vt, at: Date.now() };
+                    if (!data.vehicles.some((x) => String(x.id) === v.id)) { recentBuys.push(v); data.vehicles.push(v); }
+                }
+                if (people && people.length && fresh.length) {
+                    const p = step.project && step.project.stage === 'buy' ? step.project
+                        : { building: step.building, caption: data.byId[step.building]?.caption, vt: step.vt, training: VT[step.vt]?.[4], need: step.need, started: Date.now() };
+                    Object.assign(p, { stage: 'assign', vehicle: fresh[fresh.length - 1], people, assignTries: 0 });
+                    if (!projects().includes(p)) projects().push(p);
+                }
+            }
+            return true;
+        }
+        // The buildings a step touches: two steps planned side by side must not share one.
+        const sitesOf = (s) => [s.building, s.site, s.hcB, s.project && s.project.building, ...(s.projects || []).map((p) => p.building)].filter((x) => x != null).map(String);
+        // Plenty of credits: every step of the ranking that can be paid, one per need and per
+        // building. One training goes first, or paid steps would take its building every round; the next
+        // training, and vehicles for already trained people, need a fresh look at who is free.
+        async function buyAll(list, data, most, halted) {
+            const needs = new Set();
+            const sites = new Set();
+            let n = 0, tried = 0, trained = false;
+            for (const s of [...list.filter((x) => !x.cost), ...list.filter((x) => x.cost)]) {
+                const left = data.credits - ctx.cfg.buffer;
+                if (n >= most || (tried && left < ctx.cfg.richAt) || await halted()) break;
+                const at = sitesOf(s);
+                if (s.cost > left || (needs.has(s.need) && !s.hcB) || at.some((x) => sites.has(x))) continue;
+                if (!at.length && !s.newBuilding && tried) continue; // unknown building: only as the first
+                if (trained && (!s.cost || (s.people && s.people.length))) continue;
+                if (!s.cost) trained = true;
+                needs.add(s.need);
+                at.forEach((x) => sites.add(x));
+                tried++;
+                if (await doStep(s, data)) n++;
+            }
+            return n;
+        }
+
+        let hiring = null; // hiring runs next to the purchases
+        let again = null;  // the round right after one that bought something
         async function round() {
             if (busy || stopped || Date.now() < pausedUntil) return;
             const other = lockHolder();
@@ -16835,15 +17013,24 @@ MKS.module({
             }
             busy = true;
             takeLock();
+            clearTimeout(again);
+            let done = 0;
+            let rich = false;
+            const halted = async () => stopped || Date.now() < pausedUntil || await MKS.remoteStop();
             try {
                 phase('gegevens laden');
+                docs.clear();
                 const data = await loadData();
-                phase('werving');
-                if (ctx.cfg.doHire) await fixHiring(data);
+                if (ctx.cfg.doHire && !hiring) {
+                    hiring = fixHiring(data).catch((e) => addLog(`werving mislukt: ${e.message}`, 'warn')).finally(() => { hiring = null; });
+                }
                 phase('meldkamers');
                 await fixMeldkamers(data);
                 phase('voorbereiden');
                 const spendable = data.credits - ctx.cfg.buffer;
+                rich = data.rich = ctx.cfg.richAt > 0 && spendable >= ctx.cfg.richAt;
+                // With plenty of credits: go on with the next step of this kind at once.
+                const canGo = async (s) => rich && s && s.cost <= data.credits - ctx.cfg.buffer && done < 25 && !(await halted());
                 recordEarn(data.total);
                 skipped = [];
                 blocked = {};
@@ -16852,16 +17039,31 @@ MKS.module({
                 emptySweep(data);
                 // Running projects first: their free steps now, their paid step before new needs.
                 phase('projecten');
-                next = await advanceProjects(data);
+                const todo = [...projects()];
+                next = await advanceProjects(data, todo);
+                while (await canGo(next)) {
+                    if (await doStep(next, data)) done++;
+                    phase('projecten');
+                    next = await advanceProjects(data, todo);
+                }
+                if (await halted()) return;
                 phase('parkeerplaatsen opvullen');
-                const fill = !next ? await planFill(data) : null;
+                const tried = new Set();
+                let fill = !next ? await planFill(data, tried) : null;
+                for (let i = 0; i < 10 && await canGo(fill); i++) {
+                    if (await doStep(fill, data)) done++; else tried.add(fill.building);
+                    phase('parkeerplaatsen opvullen');
+                    fill = next = null;
+                    if (i < 9) fill = await planFill(data, tried);
+                }
+                if (await halted()) return;
                 if (fill) {
                     next = fill;
                     ranking = [{ ...fill, eta: etaFor(fill.cost, data.credits) }];
                 }
                 phase('focus');
                 let hc = !next && ctx.cfg.hcFocus ? await planHcFocus(data) : null;
-                if (!(hc && (hc.steps.length || hc.pending)) && !next && ctx.cfg.lvlFocus) {
+                if (!(hc && (hc.steps.length || hc.pending)) && !next && ctx.cfg.lvlFocus && !rich) {
                     hc = await planLvlFocus(data);
                     hc.label = 'Focus tekorten bij bestaande posten';
                 }
@@ -16876,11 +17078,12 @@ MKS.module({
                     // credits per credit spent (a free training step wins outright).
                     ranking = [];
                     phase('tekorten en spreiden');
-                    const cands = applyCover(candidates(readNeeds()), data);
+                    // Buying on and on: a need stops once its purchases have worn its value down.
+                    const cands = applyCover(candidates(readNeeds()), data).filter((c) => !rich || c.value >= 1000);
                     if (ctx.cfg.doVehicles) {
                         phase('parkeerplaatsen scannen');
-                        await scanSpots(data);
-                        for (const r of await planSpots(cands, data)) ranking.push(r);
+                        if (!data.scanned) await scanSpots(data);
+                        for (const r of await planSpots(cands, data, rich ? 10 : 3)) ranking.push(r);
                     }
                     // planDepth options that can actually be done: needs that are blocked (no
                     // classroom, a building type that is not built) do not use up a place, or a
@@ -16888,13 +17091,12 @@ MKS.module({
                     // while MICU, DB-DRONE and OvD-P further down could be bought.
                     phase('plannen');
                     let viable = 0;
-                    for (const c of cands.slice(0, 40)) {
+                    const planOne = (c) => (c.kind === 'beds' ? planBeds(c, data)
+                        : c.kind === 'ext' ? planExtension(c, data)
+                        : c.kind === 'unlock' ? planUnlock(c, data) : planVehicle(c, data));
+                    for await (const [c, plan] of planned(cands.slice(0, 40), planOne)) {
                         if (stopped) return;
-                        if (viable >= (ctx.cfg.aiOn && ctx.cfg.aiKey ? Math.max(ctx.cfg.planDepth, 12) : ctx.cfg.planDepth)) break;
-                        phase(`plannen: ${c.kind}`);
-                        const plan = c.kind === 'beds' ? await planBeds(c, data)
-                            : c.kind === 'ext' ? await planExtension(c, data)
-                            : c.kind === 'unlock' ? await planUnlock(c, data) : await planVehicle(c, data);
+                        if (viable >= (rich ? 20 : ctx.cfg.aiOn && ctx.cfg.aiKey ? Math.max(ctx.cfg.planDepth, 12) : ctx.cfg.planDepth)) break;
                         if (plan.skip) { skipped.push(plan.skip); continue; }
                         viable++;
                         ranking.push({ need: c.name, value: c.value, ...plan, ratio: c.value / Math.max(plan.cost, 2000) });
@@ -16903,12 +17105,14 @@ MKS.module({
                     phase('scholen');
                     for (const r of await planSchools(data)) ranking.push(r);
                     phase('groei');
-                    for (const r of await planGrow(data)) ranking.push(r);
+                    // Buying everything: no ambulance posts, their spawns are mostly near-free transports.
+                    for (const r of await planGrow(data)) if (!rich || ctx.cfg.buildMode || r.need !== 'Groei: ambulancepost') ranking.push(r);
                     phase('AI');
                     ranking.sort((a, b) => b.ratio - a.ratio);
                     for (const r of ranking) r.eta = etaFor(r.cost, data.credits);
                     next = ranking[0] || null;
-                    if (ctx.cfg.aiOn && String(ctx.cfg.aiKey || '').trim() && ranking.length) {
+                    // Everything gets bought: nothing to choose, so no AI question.
+                    if (!rich && ctx.cfg.aiOn && String(ctx.cfg.aiKey || '').trim() && ranking.length) {
                         const pick = await aiDecide(ranking, data, spendable, cands);
                         if (pick) next = pick.wait ? null : pick.option;
                     }
@@ -16918,8 +17122,16 @@ MKS.module({
                     spots: { scanned: Object.keys(state.spots || {}).length, free: Object.values(state.spots || {}).filter((f) => f.max > f.used).length }, next: next ? { label: next.label, cost: next.cost, need: next.need } : null,
                     ranking: ranking.map(({ need, label, cost, value, ratio, eta }) => ({ need, label, cost, value: Math.round(value || 0), ratio: Math.round((ratio || 0) * 1000) / 1000, eta: etaText(eta) })),
                     income: incomeRate(), classBlocked: state.classBlocked };
+                // A project or parking spot too expensive right now (next set, no ranking) is saved for below.
+                if (rich && ranking.length && !fill && ranking.includes(next)) {
+                    done += await buyAll(ranking, data, 25, halted);
+                    state.lastRound.result = `${done} stap(pen) gedaan`;
+                    if (done) { next = null; ctx.status(`${done} stap(pen) gedaan, volgende ronde start meteen.`, { tone: 'ok' }); }
+                    else ctx.status('Geen stap gelukt deze ronde.', { tone: 'idle' });
+                    return;
+                }
                 if (!next) {
-                    if (ctx.cfg.aiOn && aiLast && aiLast.wait && Date.now() - aiFailedAt > 15 * 60000) {
+                    if (!rich && ctx.cfg.aiOn && aiLast && aiLast.wait && Date.now() - aiFailedAt > 15 * 60000) {
                         state.lastRound.result = `AI: sparen (${aiLast.reason})`;
                         ctx.status(`AI wacht: ${aiLast.reason}`, { tone: 'idle' });
                         return;
@@ -16935,61 +17147,7 @@ MKS.module({
                     ctx.status(`Spaart voor ${next.label}: ${ctx.nl(next.cost)} nodig, ${ctx.nl(Math.max(0, spendable))} vrij boven de buffer. Genoeg over ${eta}.`, { tone: 'idle' });
                     return;
                 }
-                phase('kopen');
-                ctx.status(`Bezig: ${next.label}`, { tone: 'busy', dock: true });
-                lastSaid = '';
-                await next.run();
-                await sleep(1500);
-                // Checked on the game's pages: /api/buildings and /api/credits lag behind
-                // (tested: a bought level and ambulance only showed there later).
-                if (await next.check()) {
-                    failStreak = 0;
-                    unlocksAt = 0; // what is unlocked may have changed
-                    if (next.hcB && state.hcScan) delete state.hcScan[next.hcB];
-                    // A new building: plan its vehicle again soon, not after half an hour.
-                    // Growth has no wait: the next post may follow at once (recentSpots keeps it off this one).
-                    if (!String(next.need).startsWith('Groei:') && !next.fill) state.cool[next.need] = Math.max(state.cool[next.need] || 0, Date.now() + (next.newBuilding ? 5 : 30) * 60000);
-                    if (next.cost) {
-                        state.bought = state.bought || {};
-                        const list = (state.bought[next.need] = (state.bought[next.need] || []).filter((x) => x > Date.now() - 7 * 86400000));
-                        list.push(Date.now());
-                    }
-                    addLog(`${next.cost ? 'gekocht' : 'gestart'}: ${next.label}`, 'ok', next.cost);
-                    if (aiLast && aiLast.label === next.label) aiJournalOutcome(aiLast.jid, { result: 'done', cost: next.cost });
-                    ctx.status(`Gedaan: ${next.label}`, { tone: 'ok' });
-                    state.lastRound.result = 'gedaan';
-                    // Training started: a new project. Vehicle bought for trained people
-                    // (now, or the buy step of a project): find it and assign them next.
-                    if (next.done) next.done();
-                    for (const p of next.projects || []) if (!projects().includes(p)) projects().push(p);
-                    const people = next.project && next.project.stage === 'buy' ? next.project.people : next.people;
-                    if (next.project && next.project.stage === 'buy' && !(people && people.length)) {
-                        state.projects = projects().filter((x) => x !== next.project);
-                    } else if (people && people.length && next.before) {
-                        const fresh = (await buildingInfo(next.building)).vehicleIds.filter((id) => !next.before.includes(id));
-                        if (fresh.length) {
-                            const p = next.project && next.project.stage === 'buy' ? next.project
-                                : { building: next.building, caption: data.byId[next.building]?.caption, vt: next.vt, training: VT[next.vt]?.[4], need: next.need, started: Date.now() };
-                            Object.assign(p, { stage: 'assign', vehicle: fresh[fresh.length - 1], people, assignTries: 0 });
-                            if (!projects().includes(p)) projects().push(p);
-                        }
-                    }
-                } else {
-                    state.cool[next.need] = Date.now() + 60 * 60000;
-                    const why = (next.onFail && await next.onFail()) || {};
-                    addLog(`niet gelukt: ${next.label}${lastSaid ? ` (spel: "${lastSaid}")` : ''}${why.note ? ` — ${why.note}` : ''}`, why.known ? 'warn' : 'error');
-                    if (state.lastRound) state.lastRound.result = 'niet gelukt';
-                    if (next.hcB && state.hcScan) delete state.hcScan[next.hcB];
-                    if (aiLast && aiLast.label === next.label) aiJournalOutcome(aiLast.jid, { result: 'failed', said: lastSaid || null });
-                    // A failure the script understands (an extension a small station cannot
-                    // have yet) is handled, not a reason to stop everything.
-                    if (!why.known && ++failStreak >= 3) {
-                        failStreak = 0;
-                        pausedUntil = Date.now() + 30 * 60000;
-                        addLog('pauze van 30 minuten na 3 mislukte aankopen op rij, gaat daarna vanzelf verder', 'warn');
-                        ctx.status('Pauze van 30 minuten na 3 mislukte aankopen op rij. Gaat daarna vanzelf verder.', { tone: 'warn' });
-                    }
-                }
+                if (await doStep(next, data)) done++;
             } catch (e) {
                 ctx.err(e);
                 // Where it happened (first line of our own code), to find it from the log.
@@ -17002,6 +17160,7 @@ MKS.module({
                 ctx.refresh();
                 busy = false;
                 phase('buiten ronde');
+                if (rich && done && !stopped) again = setTimeout(round, 3000);
             }
         }
 
@@ -17012,7 +17171,7 @@ MKS.module({
                 return l && l.inst !== INSTANCE && Date.now() - l.at < 30000 ? l : null;
             } catch (e) { return null; }
         }
-        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261226100317' })); } catch (e) { /* ignore */ } };
+        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261226101536' })); } catch (e) { /* ignore */ } };
         const heartbeat = setInterval(() => { if (!lockHolder()) takeLock(); }, 10000);
         // Let go on reload or close, or the reloaded page waits 30 s for its own old lock
         // ("Draait al in een ander tabblad" with only one tab open).
@@ -17120,12 +17279,219 @@ MKS.module({
                 stopped = true;
                 if (perfObs) perfObs.disconnect();
                 clearTimeout(first);
+                clearTimeout(again);
                 clearInterval(timer);
                 clearInterval(heartbeat);
                 window.removeEventListener('pagehide', releaseLock);
                 releaseLock();
             },
         };
+    },
+});
+
+/* ==== module: auto-claim ================================================== */
+MKS.module({
+    id: 'auto-claim',
+    name: 'Automatisch beloningen ophalen',
+    icon: '🎁',
+    category: 'auto',
+    description: 'Haalt vanzelf je dagelijkse loginbeloning op, opent het vakje van vandaag in de evenementenkalender (zoals de adventkalender) '
+        + 'en claimt voltooide taken en evenementen. Pakt ook het voorwerp naast de naam van een inzet (kerstman, snoepje, vuurwerk...) zodra je die inzet opent. Kijkt bij het openen van het spel, zodra het spel een nieuwe beloning meldt, en daarna af en toe. '
+        + 'Koopt niets en geeft nooit coins uit.',
+    at: 'ready',
+    frames: 'all',
+    pages: /^\/$|^\/missions\/\d+\/?$/,
+    pageNote: 'Werkt op de kaartpagina en in het inzetvenster. Laat het spel open staan.',
+    live: true,
+    warning: 'Deze module <b>claimt beloningen voor je</b> zonder te vragen. Het spel staat automatiseren niet toe; gebruik is op eigen risico.',
+    confirmOn: 'Automatisch beloningen ophalen claimt vanzelf je loginbeloning, kalendervakje, voltooide taken en voorwerpen bij inzetten. Het spel staat automatiseren niet toe; gebruik is op eigen risico.\n\nAanzetten?',
+    settings: [
+        { key: 'daily', label: 'Dagelijkse loginbeloning', type: 'bool', default: true },
+        { key: 'calendar', label: 'Evenementenkalender', type: 'bool', default: true,
+            help: 'Opent alleen het groene vakje van vandaag, een keer per dag.' },
+        { key: 'tasks', label: 'Taken en evenementen', type: 'bool', default: true,
+            help: 'Claimt alles wat voltooid is op de pagina Taken en evenementen.' },
+        { key: 'found', label: 'Voorwerpen bij inzetten', type: 'bool', default: true,
+            help: 'Pakt het evenementvoorwerp naast de naam van een inzet als je die opent. Automatisch alarmeren doet dit zelf al bij elke inzet die het bekijkt.' },
+        { key: 'checkMin', label: 'Kijken elke', type: 'number', default: 30, min: 5, max: 720, step: 5, unit: 'min' },
+    ],
+
+    run(ctx) {
+        const LAST = 'mks.autoClaim.lastCheck';
+        const CAL = 'mks.autoClaim.calendarDone';
+        const LOG = 'mks.autoClaim.log';
+        const MIN_GAP = 60 * 1000; // between checks started by a signal from the game
+        const MAX_ROUNDS = 5; // claiming a task can unlock the next one
+        const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const loadLog = () => { try { return JSON.parse(GM_getValue(LOG, '[]')) || []; } catch (e) { return []; } };
+        const note = (text) => GM_setValue(LOG, JSON.stringify([{ at: Date.now(), text }, ...loadLog()].slice(0, 100)));
+
+        /* ---- Mission window: the event item next to the mission name -------------- */
+        // Santa, candy, firework...: always #easter-egg-link, only the picture changes.
+        // Same POST as the game's own click handler; the link's href only answers GET.
+        async function claimFound(id) {
+            const link = document.getElementById('easter-egg-link');
+            if (!link || !ctx.cfg.found || await MKS.remoteStop()) return;
+            const token = document.querySelector('meta[name="csrf-token"]')?.content || '';
+            const r = await fetch(`/missions/${id}/claim_found_object`, { method: 'POST', credentials: 'same-origin',
+                headers: { 'X-CSRF-Token': token, 'X-Requested-With': 'XMLHttpRequest' } });
+            if (!r.ok) { note(`Fout: voorwerp bij inzet ophalen lukte niet (${r.status})`); return; }
+            const html = await r.text();
+            link.style.display = 'none';
+            document.getElementById('flash_insert_point')?.insertAdjacentHTML('afterend', html);
+            const text = clean(new DOMParser().parseFromString(html, 'text/html').body.textContent).replace(/^×\s*/, '');
+            note(text || 'Voorwerp bij inzet gevonden');
+        }
+        const mission = location.pathname.match(/^\/missions\/(\d+)/);
+        if (mission) {
+            // Automatisch alarmeren claims in its own hidden windows.
+            if (!window.name.startsWith('mks-auto-worker:')) claimFound(mission[1]).catch((e) => ctx.warn('found', e));
+            return { stop() {} };
+        }
+        // The other rewards: only from the map page itself.
+        if (!MKS.IS_TOP) return { stop() {} };
+
+        let busy = false;
+        let stopped = false;
+        let signal = null;
+
+        /* ---- Requests ----------------------------------------------------------- */
+        async function read(r, what) {
+            if (!r.ok) throw new Error(`${what}: ${r.status}`);
+            if (/^\/users\/sign_in/.test(new URL(r.url, location.origin).pathname)) throw new Error('niet ingelogd');
+            return new DOMParser().parseFromString(await r.text(), 'text/html');
+        }
+        const get = async (path) => read(await fetch(path, { credentials: 'same-origin' }), path);
+        const pathOf = (el, attr) => new URL(el.getAttribute(attr) || '', location.origin).pathname;
+        // Only same-site forms with exactly this path, and only when the game enabled the button.
+        const readyForms = (doc, path) => [...doc.querySelectorAll('form')]
+            .filter((f) => pathOf(f, 'action') === path && f.querySelector('button:not([disabled]), input[type="submit"]:not([disabled])'));
+        async function submit(form) {
+            const url = new URL(form.getAttribute('action'), location.origin);
+            const body = new URLSearchParams();
+            form.querySelectorAll('input[type="hidden"][name]').forEach((i) => body.append(i.name, i.value));
+            return read(await fetch(url.pathname + url.search, { method: 'POST', body, credentials: 'same-origin' }), url.pathname);
+        }
+
+        /* ---- Daily login bonus: /daily_bonuses, one enabled day button ----------- */
+        async function claimDaily() {
+            const path = '/daily_bonuses/collect';
+            const form = readyForms(await get('/daily_bonuses'), path)[0];
+            if (!form) return 0;
+            const day = clean(form.textContent);
+            await submit(form);
+            if (readyForms(await get('/daily_bonuses'), path).length) throw new Error('loginbeloning ophalen lukte niet');
+            note(`Loginbeloning opgehaald (${day})`);
+            return 1;
+        }
+
+        /* ---- Event calendar: /event-calendar, today's day is the green link ------ */
+        // Opening /event-calendar/<day> is what a click does. The link can stay green
+        // afterwards, so remember the day that was opened.
+        async function claimCalendar() {
+            const doc = await get('/event-calendar');
+            const link = [...doc.querySelectorAll('a.btn-success[href]')].find((a) => /^\/event-calendar\/\d+$/.test(pathOf(a, 'href')));
+            if (!link) return 0;
+            const label = clean(link.textContent);
+            const key = `${new Date().getFullYear()} ${label}`;
+            if (GM_getValue(CAL, '') === key) return 0;
+            await get(pathOf(link, 'href'));
+            GM_setValue(CAL, key);
+            note(`Kalendervakje geopend (${label})`);
+            return 1;
+        }
+
+        /* ---- Tasks and events: /tasks/index, one claim form per task ------------- */
+        // Every task is on the page more than once (category tabs), so go by its id.
+        async function claimTasks() {
+            const tried = new Set();
+            const idOf = (f) => new URL(f.getAttribute('action'), location.origin).searchParams.get('task_progress_id');
+            const open = (doc) => readyForms(doc, '/tasks/claim_reward').filter((f) => idOf(f));
+            let claimed = 0;
+            let doc = await get('/tasks/index');
+            for (let round = 0; round < MAX_ROUNDS && !stopped; round++) {
+                const forms = new Map();
+                open(doc).forEach((f) => { if (!tried.has(idOf(f)) && !forms.has(idOf(f))) forms.set(idOf(f), f); });
+                if (!forms.size) break;
+                for (const [id, form] of forms) {
+                    if (stopped) break;
+                    tried.add(id);
+                    await submit(form);
+                }
+                doc = await get('/tasks/index');
+                const left = new Set(open(doc).map(idOf));
+                claimed += [...forms.keys()].filter((id) => tried.has(id) && !left.has(id)).length;
+            }
+            const failed = new Set(open(doc).map(idOf).filter((id) => tried.has(id))).size;
+            if (claimed) note(`${claimed} ${claimed === 1 ? 'taak' : 'taken'} geclaimd`);
+            if (failed) throw new Error(`${failed} ${failed === 1 ? 'taak' : 'taken'} claimen lukte niet`);
+            return claimed;
+        }
+
+        /* ---- One check ----------------------------------------------------------- */
+        async function check(gap) {
+            if (busy || stopped) return;
+            // One tab at a time: the last check by any tab counts.
+            if (Date.now() - (Number(GM_getValue(LAST, 0)) || 0) < gap) return;
+            busy = true;
+            GM_setValue(LAST, Date.now());
+            try {
+                if (await MKS.remoteStop()) { ctx.status('Gestopt op afstand (STOP-bestand)', { tone: 'warn' }); return; }
+                let claimed = 0;
+                const errors = [];
+                // One failing part must not hold back the others.
+                for (const [key, claim] of [['daily', claimDaily], ['calendar', claimCalendar], ['tasks', claimTasks]]) {
+                    if (stopped) return;
+                    if (!ctx.cfg[key]) continue;
+                    try { claimed += await claim(); } catch (e) {
+                        // The calendar page only exists during an event.
+                        if (key === 'calendar' && /: 404$/.test(e.message)) continue;
+                        ctx.warn(key, e);
+                        errors.push(e.message);
+                    }
+                }
+                const time = new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' });
+                if (errors.length) {
+                    note(`Fout: ${errors.join('; ')}`);
+                    ctx.status(`Fout: ${errors.join('; ')}`, { tone: 'error' });
+                } else {
+                    ctx.status(claimed ? `${claimed} opgehaald om ${time}` : `Niets op te halen (${time})`, { tone: claimed ? 'ok' : 'idle' });
+                }
+            } finally {
+                busy = false;
+                ctx.refresh();
+            }
+        }
+        const interval = () => ctx.cfg.checkMin * 60 * 1000;
+
+        /* ---- Signals from the game ----------------------------------------------- */
+        // The game marks these menu items when there is something to collect.
+        const observer = new MutationObserver(() => {
+            const waiting = document.querySelector('#daily-bonus.daily_bonus_not_taken, #event-calendar-navbar.daily_bonus_not_taken, '
+                + '#menu_daily_rewards.daily_bonus_not_taken, #completed_tasks_counter:not(.hidden)');
+            if (!waiting || signal) return;
+            signal = setTimeout(() => { signal = null; check(MIN_GAP); }, 5000);
+        });
+        ['daily-bonus', 'event-calendar-navbar', 'menu_daily_rewards', 'completed_tasks_counter'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) observer.observe(el, { attributes: true, attributeFilter: ['class'], childList: true });
+        });
+
+        /* ---- Dashboard ----------------------------------------------------------- */
+        ctx.panel((el) => {
+            const rows = loadLog().map((l) => `<tr><td class="mono">${ctx.esc(new Date(l.at).toLocaleString('nl-NL'))}</td><td>${ctx.esc(l.text)}</td></tr>`).join('');
+            el.innerHTML = `<h4 class="mks-h">Logboek</h4><div class="mks-tblwrap"><table class="mks-tbl"><tbody>
+                ${rows || '<tr><td class="mks-dim">Nog niets opgehaald.</td></tr>'}</tbody></table></div>`;
+        });
+        ctx.actions([{ label: 'Nu ophalen', kind: 'primary', run: () => check(0) }]);
+
+        // Looks every minute whether it is time, so a changed interval applies right away.
+        const timer = setInterval(() => check(interval()), 60 * 1000);
+        const first = setTimeout(() => check(MIN_GAP), 5000);
+        ctx.onSettings(() => {});
+        ctx.status('Wacht op eerste controle', { tone: 'idle' });
+
+        return { stop() { stopped = true; clearInterval(timer); clearTimeout(first); clearTimeout(signal); observer.disconnect(); } };
     },
 });
 
@@ -17233,7 +17599,7 @@ MKS.module({
             const strip = (o) => { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return null; } };
             return {
                 at: new Date().toISOString(),
-                version: '1.7.0.20261226100317',
+                version: '1.7.0.20261226101536',
                 page: location.pathname,
                 income: incomeSummary(),
                 dispatch: {

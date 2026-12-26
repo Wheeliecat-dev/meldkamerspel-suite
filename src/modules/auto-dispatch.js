@@ -67,14 +67,15 @@ MKS.module({
                 + 'om de rest ("We benodigen: ambulance") en die gaan in de volgende rondes. 0 = uit.' },
         { key: 'onlyVisible', group: 'Voertuigen kiezen', label: 'Alleen zichtbare inzetten', type: 'bool', default: true,
             help: 'Je eigen inzetten die je met de missiefilters verbergt, worden overgeslagen. Teaminzetten gaan ook als ze verborgen zijn.' },
-        { key: 'mainWindows', group: 'Tempo', label: 'Grote ronde: vensters', type: 'number', default: 2, min: 1, max: 4, step: 1,
+        // New keys (was mainWindows/quickWindows), so an old saved count does not hold these back.
+        { key: 'mainLanes', group: 'Tempo', label: 'Grote ronde: vensters', type: 'number', default: 3, min: 1, max: 6, step: 1,
             help: 'Zoveel onzichtbare vensters werken tegelijk de lijst af, hoogste credits eerst. Eén venster doet ongeveer 160 inzetten per uur. '
                 + 'Meer vensters maken de pagina zwaarder.' },
         { key: 'quickLane', group: 'Extra rondes', label: 'Snelle baan voor kleine inzetten', type: 'bool', default: true,
             help: 'Een extra onzichtbaar venster voor kleine inzetten (onder de grens hieronder, één of twee voertuigen) en rode inzetten die nog maar zoveel missen, '
                 + 'elke paar seconden, los van de grote ronde door de hele lijst. Een auto die de ene kant net stuurde, kiest de andere niet.' },
         { key: 'quickMax', parent: 'quickLane', label: 'Snelle baan: tot', type: 'number', default: 1000, min: 0, max: 20000, step: 100, unit: 'credits' },
-        { key: 'quickWindows', parent: 'quickLane', label: 'Snelle baan: vensters', type: 'number', default: 2, min: 1, max: 3, step: 1,
+        { key: 'quickLanes', parent: 'quickLane', label: 'Snelle baan: vensters', type: 'number', default: 5, min: 1, max: 8, step: 1,
             help: 'Zoveel onzichtbare vensters werken tegelijk de kleine inzetten af.' },
         { key: 'quickUnits', parent: 'quickLane', label: 'Snelle baan: hooguit', type: 'number', default: 1, min: 1, max: 5, step: 1, unit: 'voertuig(en)' },
         { key: 'singleCar', group: 'Voertuigen kiezen', label: 'Eén voertuig per inzet', type: 'bool', default: false,
@@ -98,7 +99,7 @@ MKS.module({
         { key: 'pauseSec', parent: 'maxPerHour', label: 'Pauze tussen inzetten', type: 'number', default: 4, min: 1, max: 60, step: 1, unit: 'sec' },
         { key: 'scanSec', parent: 'maxPerHour', label: 'Lijst opnieuw bekijken', type: 'number', default: 20, min: 5, max: 300, step: 5, unit: 'sec' },
         { key: 'retryMin', parent: 'maxPerHour', label: 'Overgeslagen inzet opnieuw proberen na', type: 'number', default: 5, min: 1, max: 120, step: 1, unit: 'min' },
-        { key: 'maxPerHour', group: 'Tempo', label: 'Maximaal per uur', type: 'number', default: 500, min: 1, max: 2000, step: 10 },
+        { key: 'maxPerHour', group: 'Tempo', label: 'Maximaal per uur', type: 'number', default: 1000, min: 1, max: 2000, step: 10 },
         { key: 'transport', group: 'Spraakaanvragen', label: 'Spraakaanvragen afhandelen', type: 'bool', default: true,
             help: 'Patiënten naar het beste passende ziekenhuis, gevangenen naar de beste cel: goedkoopst, dan dichtstbij. '
                 + 'Volle, te dure of te verre bestemmingen en ziekenhuizen zonder de juiste afdeling vallen af.' },
@@ -2201,7 +2202,7 @@ MKS.module({
                     });
                     // Several hidden windows side by side, each taking the next mission from one
                     // queue (a few seconds apart so they do not load at the same moment).
-                    const lanes = Math.max(1, Math.min(3, Number(ctx.cfg.quickWindows) || 1));
+                    const lanes = Math.max(1, Math.min(8, Number(ctx.cfg.quickLanes) || 1));
                     const queue = list.slice(0, 10 * lanes);
                     await Promise.all(Array.from({ length: lanes }, (_, k) => (async () => {
                         await sleep(k * 1500);
@@ -2692,7 +2693,7 @@ MKS.module({
                         await sleep(ctx.cfg.pauseSec * 1000);
                     }
                     };
-                    const lanes = Math.max(1, Math.min(4, Number(ctx.cfg.mainWindows) || 1));
+                    const lanes = Math.max(1, Math.min(6, Number(ctx.cfg.mainLanes) || 1));
                     // Wait for all of them, also when one fails: a round is only over when no window is busy.
                     const ends = await Promise.allSettled(Array.from({ length: lanes }, (_, k) => lane(k)));
                     const failed = ends.find((x) => x.status === 'rejected');
