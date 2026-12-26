@@ -630,7 +630,22 @@ MKS.module({
             return { sends, blocked, kept, scarcity, owned: ownedOf };
         }
 
-        return { MAP, VT_NAMES, AIR, CARE_TYPES, AMOUNT, KNOWN_CAPS, capsOf, can, learn, km, caption, compactMission, fullNeed, missingNeed, subtractDriving, plan, patientNeeds, keyForName, TOW };
+        /* Cells are not in the page as buttons: a script in it holds the list and the game's
+           own code draws them. The same two lists, read from that script's text. */
+        function cellData(js) {
+            const cells = [], cars = [];
+            for (const m of js.matchAll(/erb_(?:alliance_)?prisons\.push\((\{[^\n]*?\})\)/g)) {
+                try { cells.push(JSON.parse(m[1])); } catch (e) { /* not a cell */ }
+            }
+            for (const m of js.matchAll(/vd_erb\s*=\s*(\{[^\n]*?\});\s*vd_erb\.href_perfix\s*=\s*"([^"]+)"/g)) {
+                try { const c = JSON.parse(m[1]); cars.push({ id: String(c.id), max: Number(c.prisoners_max) || 1, href: m[2] }); } catch (e) { /* not a car */ }
+            }
+            // Arrestants still waiting at the mission: often fewer than the police cars there.
+            const waiting = cells.length && cells[0].mission_prisoners_count != null ? Number(cells[0].mission_prisoners_count) : Infinity;
+            return { cells, cars, waiting };
+        }
+
+        return { cellData, MAP, VT_NAMES, AIR, CARE_TYPES, AMOUNT, KNOWN_CAPS, capsOf, can, learn, km, caption, compactMission, fullNeed, missingNeed, subtractDriving, plan, patientNeeds, keyForName, TOW };
     })(),
 
     run(ctx) {
@@ -870,6 +885,8 @@ MKS.module({
                     const doc = await page(`/missions/${m.id}`);
                     learnFrom(doc);
                     const f = [...doc.forms].find((x) => /\/missions\/\d+\/alarm$/.test(x.getAttribute('action') || ''));
+                    // Ended, while the list still shows it: same as a 404 on the order.
+                    if (!f && /succesvol afgesloten/i.test(doc.body.textContent)) throw Object.assign(new Error('inzet afgelopen'), { status: 404 });
                     if (!f) throw new Error('geen alarmformulier');
                     const fd = new FormData(f);
                     fd.delete('vehicle_ids[]');
@@ -1053,13 +1070,34 @@ MKS.module({
             if (r.best) { const k = place(r.best.a); taken.set(k, [...(taken.get(k) || []), Date.now()]); }
             return { ...r, all };
         }
+        // Draws the cell buttons the game's own script would have drawn.
+        function drawCells(doc) {
+            const d = E.cellData([...doc.querySelectorAll('script')].map((s) => s.textContent).join('\n'));
+            for (const car of d.cars) {
+                const block = doc.querySelector(`.prison-select[data-vehicle-id="${car.id}"]`);
+                if (!block || block.querySelector('a')) continue;
+                for (const c of d.cells) {
+                    const a = doc.createElement('a');
+                    const free = Number(c.free_cells);
+                    a.className = `btn ${c.sea_mission ? 'btn-success' : free <= 0 ? 'btn-danger' : free < Math.min(car.max, d.waiting) ? 'btn-warning' : 'btn-success'}`;
+                    a.setAttribute('href', `${car.href.replace(/-1$/, c.id)}?load_all_prisons=false&show_only_available=false`);
+                    a.textContent = c.caption;
+                    block.append(a);
+                }
+            }
+            return d;
+        }
         async function transport(v) {
             const key = `v${v.id}`;
             const doc = await page(`/vehicles/${v.id}`);
+            drawCells(doc);
             const { best, why, all } = choose(doc);
             if (!best) {
                 waitFor(key, 1);
-                if (!all.length) return; // already answered
+                if (!all.length) { // already answered, or a page this script cannot read
+                    if (doc.querySelector('.prison-select')) addLog(v.name, 'spraakaanvraag: geen cellen op de voertuigpagina gevonden', 'warn');
+                    return;
+                }
                 const cell = all[0].kind === 'cell';
                 const need = cell ? 'Cellen (alles vol)' : why.vol ? 'Ziekenhuisbedden (alles vol)' : why['geen afdeling'] ? 'Ziekenhuis met de juiste afdeling' : 'Ziekenhuis binnen kosten/afstand';
                 addNeed('other', need, 0, { id: key, name: v.name, credits: 0 });
@@ -1076,16 +1114,30 @@ MKS.module({
             const doc = await page(`/missions/${m.id}`);
             learnFrom(doc);
             claimItem(m, doc);
-            const cars = [...doc.querySelectorAll('.prison-select')].filter((b) => b.querySelector('a[href*="/gefangener/"]'));
+            const drawn = drawCells(doc);
+            const blocks = [...doc.querySelectorAll('.prison-select')];
+            const cars = blocks.filter((b) => b.querySelector('a[href*="/gefangener/"]'));
+            if (!cars.length && blocks.length) { // cars are there: one more does not help
+                waitFor(`c${m.id}`, 2);
+                addLog(m.name, 'arrestanten: geen cellen in het inzetvenster gevonden', 'warn');
+                return;
+            }
             if (!cars.length) { needCar.set(m.id, Date.now() + 5 * 60000); waitFor(`c${m.id}`, 1); return; }
-            let ok = 0;
+            let ok = 0, waiting = drawn.waiting;
             for (const block of cars) {
+                if (waiting <= 0 || !running) break;
+                const id = block.getAttribute('data-vehicle-id');
+                if (!ready(`v${id}`)) continue; // its own spraakaanvraag was just answered
                 const { best } = choose(block);
                 if (!best) { addNeed('other', 'Cellen (alles vol)', 0, m); continue; }
+                later.set(`v${id}`, { n: 0, until: Date.now() + 60000 });
                 await act(best.a.getAttribute('href'));
                 ok++;
+                stats.transports++;
+                waiting -= (drawn.cars.find((c) => c.id === id) || { max: 1 }).max;
+                recordEvent({ kind: 'transport', v: 2, result: 'sent', id, name: (fleet.get(id) || {}).name || id, mode: 'cell', dest: best.name, km: best.dist, cost: best.cost, mission: m.id });
+                await sleep(250);
             }
-            stats.transports += ok;
             if (ok) { later.set(`c${m.id}`, { n: 0, until: Date.now() + 30000 }); addLog(m.name, `${ok} politieauto('s) met arrestanten naar een cel`, 'ok'); } else waitFor(`c${m.id}`, 2);
         }
         // Work done, only patients left: everything that is not ambulance or medic goes home.

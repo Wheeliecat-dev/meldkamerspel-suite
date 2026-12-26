@@ -97,6 +97,15 @@ const tests = {
         assert.ok(E.can('8', 'brush_truck') && !E.can('1', 'brush_truck'));
         assert.ok(['brush_truck', 'wildfire_equipment'].every((k) => E.caption(k) !== k));
     },
+    'cells are read from the script in the page'() {
+        const r = E.cellData(`addEventListener("load", function () {
+            let vd_erb = {"id":13023113,"prisoners_max":1};
+            vd_erb.href_perfix = "/vehicles/13023113/gefangener/-1";
+            erb_prisons.push({"id":1,"name":"A (x)","mission_prisoners_count":1,"free_cells":"10","caption":"A (Vrije cellen: 10, afstand: 1,6 km)"});
+            erb_alliance_prisons.push({"id":2,"name":"B","mission_prisoners_count":1,"free_cells":"8","caption":"B(Vrije cellen: 8, afstand: 18,23 km, Afdrachtpercentage: 0%)"});`);
+        assert.deepStrictEqual([r.cells.map((c) => c.id), r.cars, r.waiting], [[1, 2], [{ id: '13023113', max: 1, href: '/vehicles/13023113/gefangener/-1' }], 1]);
+        assert.deepStrictEqual(E.cellData('nothing here'), { cells: [], cars: [], waiting: Infinity });
+    },
     'every requirement in the game data is known'() {
         const file = path.join(__dirname, '../research/missions.json');
         if (!fs.existsSync(file)) return;
