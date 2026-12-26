@@ -1819,8 +1819,9 @@ MKS.module({
                 c.querySelectorAll('script, style, a').forEach((x) => x.remove());
                 return c.textContent.replace(/\s+/g, ' ').trim();
             }
-            // Found-object event (e.g. candies): claim any item exposed as #easter-egg-link.
-            // The game uses the same claim endpoint for the item's click; try once per mission.
+            // Found-object event (santa, candy, pumpkin, ...): the item next to the mission name is
+            // always #easter-egg-link, whatever the season. Its click POSTs to claim_found_object
+            // (the link's own href, ..._sync, only answers GET). Try once per mission.
             const foundObjectTried = new Set();
             function claimFoundObject(id, doc, name) {
                 if (!doc || foundObjectTried.has(String(id))) return;
@@ -1828,9 +1829,9 @@ MKS.module({
                 foundObjectTried.add(String(id));
                 name = name || missionTitle(doc);
                 const token = document.querySelector('meta[name=csrf-token]')?.content || '';
-                fetch(`/missions/${id}/claim_found_object_sync`, { method: 'POST', credentials: 'same-origin',
+                fetch(`/missions/${id}/claim_found_object`, { method: 'POST', credentials: 'same-origin',
                     headers: { 'X-CSRF-Token': token, 'X-Requested-With': 'XMLHttpRequest' } })
-                    .then((r) => addLog(name || `inzet ${id}`, r.ok ? 'snoepje gevonden' : `snoepje niet gelukt (${r.status})`, r.ok ? 'ok' : 'warn'))
+                    .then((r) => addLog(name || `inzet ${id}`, r.ok ? 'evenementvoorwerp gevonden' : `evenementvoorwerp ophalen niet gelukt (${r.status})`, r.ok ? 'ok' : 'warn'))
                     .catch(() => {});
             }
             function runFrame(job) {

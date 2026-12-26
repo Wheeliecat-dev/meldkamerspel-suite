@@ -4,21 +4,23 @@ MKS.module({
     icon: '🎁',
     category: 'auto',
     description: 'Haalt vanzelf je dagelijkse loginbeloning op, opent het vakje van vandaag in de evenementenkalender (zoals de adventkalender) '
-        + 'en claimt voltooide taken en evenementen. Kijkt bij het openen van het spel, zodra het spel een nieuwe beloning meldt, en daarna af en toe. '
+        + 'en claimt voltooide taken en evenementen. Pakt ook het voorwerp naast de naam van een inzet (kerstman, snoepje, vuurwerk...) zodra je die inzet opent. Kijkt bij het openen van het spel, zodra het spel een nieuwe beloning meldt, en daarna af en toe. '
         + 'Koopt niets en geeft nooit coins uit.',
     at: 'ready',
-    frames: 'top',
-    pages: /^\/$/,
-    pageNote: 'Werkt op de kaartpagina. Laat het spel open staan.',
+    frames: 'all',
+    pages: /^\/$|^\/missions\/\d+\/?$/,
+    pageNote: 'Werkt op de kaartpagina en in het inzetvenster. Laat het spel open staan.',
     live: true,
     warning: 'Deze module <b>claimt beloningen voor je</b> zonder te vragen. Het spel staat automatiseren niet toe; gebruik is op eigen risico.',
-    confirmOn: 'Automatisch beloningen ophalen claimt vanzelf je loginbeloning, kalendervakje en voltooide taken. Het spel staat automatiseren niet toe; gebruik is op eigen risico.\n\nAanzetten?',
+    confirmOn: 'Automatisch beloningen ophalen claimt vanzelf je loginbeloning, kalendervakje, voltooide taken en voorwerpen bij inzetten. Het spel staat automatiseren niet toe; gebruik is op eigen risico.\n\nAanzetten?',
     settings: [
         { key: 'daily', label: 'Dagelijkse loginbeloning', type: 'bool', default: true },
         { key: 'calendar', label: 'Evenementenkalender', type: 'bool', default: true,
             help: 'Opent alleen het groene vakje van vandaag, een keer per dag.' },
         { key: 'tasks', label: 'Taken en evenementen', type: 'bool', default: true,
             help: 'Claimt alles wat voltooid is op de pagina Taken en evenementen.' },
+        { key: 'found', label: 'Voorwerpen bij inzetten', type: 'bool', default: true,
+            help: 'Pakt het evenementvoorwerp naast de naam van een inzet als je die opent. Automatisch alarmeren doet dit zelf al bij elke inzet die het bekijkt.' },
         { key: 'checkMin', label: 'Kijken elke', type: 'number', default: 30, min: 5, max: 720, step: 5, unit: 'min' },
     ],
 
@@ -31,6 +33,32 @@ MKS.module({
         const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
         const loadLog = () => { try { return JSON.parse(GM_getValue(LOG, '[]')) || []; } catch (e) { return []; } };
         const note = (text) => GM_setValue(LOG, JSON.stringify([{ at: Date.now(), text }, ...loadLog()].slice(0, 100)));
+
+        /* ---- Mission window: the event item next to the mission name -------------- */
+        // Santa, candy, firework...: always #easter-egg-link, only the picture changes.
+        // Same POST as the game's own click handler; the link's href only answers GET.
+        async function claimFound(id) {
+            const link = document.getElementById('easter-egg-link');
+            if (!link || !ctx.cfg.found || await MKS.remoteStop()) return;
+            const token = document.querySelector('meta[name="csrf-token"]')?.content || '';
+            const r = await fetch(`/missions/${id}/claim_found_object`, { method: 'POST', credentials: 'same-origin',
+                headers: { 'X-CSRF-Token': token, 'X-Requested-With': 'XMLHttpRequest' } });
+            if (!r.ok) { note(`Fout: voorwerp bij inzet ophalen lukte niet (${r.status})`); return; }
+            const html = await r.text();
+            link.style.display = 'none';
+            document.getElementById('flash_insert_point')?.insertAdjacentHTML('afterend', html);
+            const text = clean(new DOMParser().parseFromString(html, 'text/html').body.textContent).replace(/^×\s*/, '');
+            note(text || 'Voorwerp bij inzet gevonden');
+        }
+        const mission = location.pathname.match(/^\/missions\/(\d+)/);
+        if (mission) {
+            // Automatisch alarmeren claims in its own hidden windows.
+            if (!window.name.startsWith('mks-auto-worker:')) claimFound(mission[1]).catch((e) => ctx.warn('found', e));
+            return { stop() {} };
+        }
+        // The other rewards: only from the map page itself.
+        if (!MKS.IS_TOP) return { stop() {} };
+
         let busy = false;
         let stopped = false;
         let signal = null;
