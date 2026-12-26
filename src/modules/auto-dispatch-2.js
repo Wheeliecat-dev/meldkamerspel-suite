@@ -677,11 +677,12 @@ MKS.module({
             try {
                 const res = await fetch(url, { credentials: 'same-origin', signal: ctl.signal, ...opt });
                 if (res.status === 429 || res.status === 403) { pause(`het spel weigert verzoeken (${res.status})`); throw new Error(`${url}: ${res.status}`); }
-                if (res.status >= 400) throw new Error(`${url}: ${res.status}`);
+                if (res.status >= 400) throw Object.assign(new Error(`${url}: ${res.status}`), { status: res.status });
                 errors = 0;
                 return res;
             } catch (e) {
-                if (running && ++errors >= 3) pause(`3 fouten op rij (${e.message})`);
+                // 404: that one mission or vehicle is gone, the connection is fine.
+                if (running && e.status !== 404 && ++errors >= 3) pause(`3 fouten op rij (${e.message})`);
                 throw e;
             } finally { clearTimeout(t); }
         }
@@ -808,6 +809,7 @@ MKS.module({
         }
 
         const rounds = new Map();   // mission id -> { text, n, until }: the same red text after every top-up
+        const gone = new Set();     // mission ids that ended while the list still shows them
         const failed = new Map();   // mission id -> { n, until }: an order that did not arrive
         const needCar = new Map();  // mission id -> until: arrestants and no police car there
         const firstShort = new Map(); // mission id -> since when it cannot be sent
@@ -817,7 +819,7 @@ MKS.module({
             for (const v of fleet.values()) if (v.target) { if (!there.has(v.target)) there.set(v.target, []); there.get(v.target).push(v); }
             const out = [];
             for (const m of list) {
-                if ((failed.get(m.id) || {}).until > now || (rounds.get(m.id) || {}).until > now) continue;
+                if (gone.has(m.id) || (failed.get(m.id) || {}).until > now || (rounds.get(m.id) || {}).until > now) continue;
                 const mine = there.get(m.id) || [];
                 const red = !!(m.missing || m.patientText);
                 let want;
@@ -871,9 +873,14 @@ MKS.module({
                 await act(`/missions/${m.id}/alarm`, { method: 'POST', body, headers: { 'X-CSRF-Token': csrf() } });
             } catch (e) {
                 // Maybe it did arrive: the next fleet read tells. Until then the mission waits.
-                failed.set(m.id, { n: 1, until: Date.now() + 60000 });
-                stats.failed++;
-                addLog(m.name, `alarmeren mislukt: ${e.message}`, 'error');
+                if (e.status === 404) {
+                    gone.add(m.id);
+                    addLog(m.name, 'inzet bestaat niet meer, overgeslagen', 'idle');
+                } else {
+                    failed.set(m.id, { n: 1, until: Date.now() + 60000 });
+                    stats.failed++;
+                    addLog(m.name, `alarmeren mislukt: ${e.message}`, 'error');
+                }
                 for (const id of all) { const v = fleet.get(id); if (v) Object.assign(v, { sentAt: 0, since: 0 }); }
                 fleetAt = 0;
                 return;
