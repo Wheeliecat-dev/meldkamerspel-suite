@@ -1,4 +1,4 @@
-/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261119230539 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
+/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261226101244 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
 
 /* eslint-disable no-console */
 /* ============================================================================
@@ -43,7 +43,7 @@ const MKS = (() => {
 
     const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const IS_TOP = window.top === window.self;
-    const VERSION = '1.7.0.20261119230539';
+    const VERSION = '1.7.0.20261226101244';
     const CHANNEL = 'beta';
     const STATE_KEY = 'mks.suite.v1';
     const LAST_KEY = 'mks.suite.lastView';
@@ -11269,20 +11269,24 @@ MKS.module({
         + 'en drukt op Alarmeren. Alleen als alles beschikbaar is en binnen de maximale afstand; anders slaat het de inzet over. '
         + 'Spraakaanvragen (patiënten en gevangenen) krijgen vanzelf het beste passende ziekenhuis of de beste cel. '
         + 'Gebruikt de missiefilters: inzetten die je verbergt (ook met Creditfilter) worden niet aangeraakt. '
-        + 'Start en stop met de knop in de missiefilterbalk of in het menu. Na herladen gaat het in hetzelfde tabblad vanzelf verder.',
-    tagline: 'Handmatig starten',
+        + 'Start vanzelf zodra het spel open is en gaat na een storing vanzelf verder. Stoppen kan met de knop in de missiefilterbalk of in het menu.',
+    tagline: 'Start vanzelf',
     warning: '<b>Dit speelt het spel voor je.</b> Het verstuurt echte voertuigen naar echte inzetten en kiest ziekenhuizen en cellen, '
         + 'zonder dat jij elke keer kijkt. Automatisch spelen kan tegen de spelregels van Meldkamerspel zijn; je account is je eigen risico. '
         + 'Inzetten met eisen die het script niet kent (bijv. opleidingen of uitrusting) worden overgeslagen. '
         + 'Het draait zolang dit tabblad open is, ook na herladen; in een tweede tabblad start het niet.',
     confirmOn: 'Let op: deze module alarmeert inzetten automatisch voor je, met echte voertuigen.\n\n'
-        + 'Automatisch spelen kan tegen de spelregels zijn. Er gebeurt pas iets als je op Start klikt.\n\nAanzetten?',
+        + 'Automatisch spelen kan tegen de spelregels zijn. Het begint meteen, en elke keer dat je het spel opent '
+        + '(uit te zetten met "Vanzelf starten").\n\nAanzetten?',
     at: 'ready',
     frames: 'all',
     pages: /^\/(missions\/\d+\/?|vehicles\/\d+(\/(patient|gefangener)\/-?\d+)?\/?)?$/,
     pageNote: 'Op de kaartpagina (en onzichtbaar in het alarmeer- en voertuigvenster)',
     live: true,
     settings: [
+        { key: 'autoStart', group: 'Tempo', label: 'Vanzelf starten en hervatten', type: 'bool', default: true,
+            help: 'Begint zodra het spel open is, en gaat na fouten vanzelf weer verder (na 10 minuten, bij herhaling tot een uur). '
+                + 'Klik je zelf op Stop, dan blijft het uit tot je op Start klikt.' },
         { key: 'maxKm', group: 'Voertuigen kiezen', label: 'Maximale afstand', type: 'number', default: 25, min: 1, max: 500, step: 1, unit: 'km',
             help: 'Hemelsbreed. Is één van de gekozen voertuigen verder weg, dan wordt de inzet overgeslagen.' },
         { key: 'airKm', parent: 'maxKm', label: 'Maximale afstand helikopters', type: 'number', default: 100, min: 1, max: 500, step: 5, unit: 'km',
@@ -11322,6 +11326,9 @@ MKS.module({
                 + 'om de rest ("We benodigen: ambulance") en die gaan in de volgende rondes. 0 = uit.' },
         { key: 'onlyVisible', group: 'Voertuigen kiezen', label: 'Alleen zichtbare inzetten', type: 'bool', default: true,
             help: 'Je eigen inzetten die je met de missiefilters verbergt, worden overgeslagen. Teaminzetten gaan ook als ze verborgen zijn.' },
+        { key: 'mainWindows', group: 'Tempo', label: 'Grote ronde: vensters', type: 'number', default: 2, min: 1, max: 4, step: 1,
+            help: 'Zoveel onzichtbare vensters werken tegelijk de lijst af, hoogste credits eerst. Eén venster doet ongeveer 160 inzetten per uur. '
+                + 'Meer vensters maken de pagina zwaarder.' },
         { key: 'quickLane', group: 'Extra rondes', label: 'Snelle baan voor kleine inzetten', type: 'bool', default: true,
             help: 'Een extra onzichtbaar venster voor kleine inzetten (onder de grens hieronder, één of twee voertuigen) en rode inzetten die nog maar zoveel missen, '
                 + 'elke paar seconden, los van de grote ronde door de hele lijst. Een auto die de ene kant net stuurde, kiest de andere niet.' },
@@ -11413,6 +11420,7 @@ MKS.module({
             railway_fire_engine: 'railway_fire_engine', railway_fire_equipment_container: 'railway_fire_equipment_container',
             railway_electric_response: 'railway_electric_response', thatched_firefighting: 'thatched_firefighting',
             livestock_hoist: 'livestock_hoist',
+            fire_extinguisher_robot: 'fire_extinguisher_robot', fire_boat: 'fire_boat', // see UNIT_TYPES
             water_needed: 'wasser_amount', foam_needed: 'foam_amount', min_pump_speed: 'water_damage_pump_value',
             ambulances: 'rtw',
             // "tankautospuiten of hulpverleningsvoertuigen" / "hulpverleningsvoertuigen of redvoertuigen"
@@ -11432,6 +11440,22 @@ MKS.module({
             care_service: 'care_service',
         };
 
+        // Newer units: sent through the game's own preset field when the mission window
+        // has one, otherwise by vehicle type (first = the one that drives by itself;
+        // BMH-BRB = 159 is a container that needs a truck).
+        const UNIT_TYPES = { fire_extinguisher_robot: ['157', '159'], fire_boat: ['158'] };
+        function slotsToTypes(plan, hasSlot, hasType) {
+            const out = { ...plan, slots: { ...plan.slots }, vt: { ...plan.vt }, vtCaptions: { ...plan.vtCaptions } };
+            for (const [k, types] of Object.entries(UNIT_TYPES)) {
+                if (!(out.slots[k] > 0) || hasSlot(k)) continue;
+                const id = types.find(hasType) || types[0];
+                out.vt[id] = (out.vt[id] || 0) + out.slots[k];
+                out.vtCaptions[id] = VT_CAPTION[id];
+                delete out.slots[k];
+            }
+            return out;
+        }
+
         // Trained personnel -> the vehicle whose whole crew has that training, and
         // its minimum crew. "2x Verzorger" = 1 DB-VZ (2 to 4 Verzorgers on board).
         // Keyed by the name in "Missende personeel" and by the einsaetze.json key.
@@ -11448,7 +11472,8 @@ MKS.module({
         const personnelFor = (name) => PERSONNEL.find((p) => p.names.includes(String(name).toLowerCase().trim()));
         const VT_CAPTION = { 64: 'ME Aanhoudingseenheid', 77: 'KW-boot', 80: 'SAR-heli', 84: 'Waterwerper', 85: 'FBO-Heli', 124: 'DB-PC-LOG', 129: 'DB-TDV', 87: 'DA-LA-NB', 90: 'TS-STH', 91: 'HVH-STH', 93: 'TS-USAR', 94: 'VW-USAR', 97: 'DB–Speurhonden', 99: 'DB-VOA',
             100: 'GGB', 101: 'NHT', 116: 'DB-Explosievenhonden', 117: 'DB-Explosievenduikers', 118: 'BA-DDG', 119: 'DB-TEV', 128: 'DB-DRONE',
-            145: 'OvD-ICB', 146: 'VW-VZ-ICB', 148: 'GM-ICB', 86: 'DB-Handcrew', 122: 'DB-AH', 135: 'DB-GS', 140: 'DB-BO' };
+            145: 'OvD-ICB', 146: 'VW-VZ-ICB', 148: 'GM-ICB', 86: 'DB-Handcrew', 122: 'DB-AH', 135: 'DB-GS', 140: 'DB-BO',
+            157: 'DB-BRB', 158: 'Blusboot', 159: 'BMH-BRB' };
 
         // Names the game uses in "Benodigde X" and in the red "Missende voertuigen"
         // box -> requirement key. Solved from 229 help pages against /einsaetze.json.
@@ -11483,6 +11508,8 @@ MKS.module({
             'db-explosievenhonden': 'bomb_disposal_dogs', 'vw-vz-icb': 'railway_recovery', 'bm-vths of bu-vths': 'railway_electric_response',
             'gm-icb': 'railway_material', 'ts-usar': 'search_and_rescue_engine', 'hsh-icb of vw-hs': 'railway_fire_equipment_container',
             'eod eenheid': 'bomb_disposal', 'rc-explosievenrobot': 'bomb_disposal_robot', 'db-explosievenduikers': 'bomb_disposal_diver', 'ba-ddg': 'bomb_disposal_boat',
+            'db-brb, rc-bu-brb of bmh-brb': 'fire_extinguisher_robot', 'blusrobot': 'fire_extinguisher_robot', 'blusrobots': 'fire_extinguisher_robot',
+            'blusboot': 'fire_boat', 'blusboten': 'fire_boat',
             // Seen only in the red box.
             'verzorgingseenheden': 'care_service', 'officier van dienst brandweer': 'battalion_chief_vehicles',
             'hoofd officier van dienst': 'mobile_command_vehicles', 'ab': 'mobile_air_vehicles',
@@ -11523,7 +11550,7 @@ MKS.module({
             "SB-IB": 131, "AS": 132, "TS-IB": 133, "GSH": 134, "DB-GS": 135, "GPH": 136, "DB-GP": 137, "BOH-DC": 138, "TS-BO": 139,
             "DB-BO": 140, "GOH-DC": 141, "TS-GO": 142, "DB-GO": 143, "DB-ICB": 144, "OvD-ICB": 145, "VW-VZ-ICB": 146,
             "HA-ICB": 147, "GM-ICB": 148, "HSH-ICB": 149, "VW-HS": 150, "BM-VTHS": 151, "TS-Spoor": 152, "DB-RI": 153, "RIA": 154,
-            "DB-VI": 155, "VIA": 156
+            "DB-VI": 155, "VIA": 156, "DB-BRB": 157, "Blusboot": 158, "BMH-BRB": 159
         };
 
         // Long drives of the last 7 days: [lat, lon, time, vehicle type, km, credits].
@@ -11600,7 +11627,15 @@ MKS.module({
         // Items start with a number; names can contain commas themselves.
         function fromMissing(text, typeIds) {
             const out = { slots: {}, vt: {}, vtCaptions: {}, unknown: [] };
-            let body = String(text).replace(/\s+/g, ' ');
+            let body = String(text).replace(/\s+/g, ' ').trim();
+            // The red notification can say "We missen: 1 Waterpomp" (or any
+            // other count). Treat the full phrase as a fire-engine requirement,
+            // preserving the requested number: 2 means two TS/TST slots, etc.
+            const waterPump = body.match(/^we missen:\s*([\d.]+)\s+waterpompen?\.?$/i);
+            if (waterPump) {
+                out.slots.fire = Number(waterPump[1].replace(/\./g, ''));
+                return out;
+            }
             if (PRISONERS.test(body)) { body = body.replace(PRISONERS, ''); addPrisonerCar(out); }
             body = body.replace(/^[^:]*:\s*/, '').replace(/^[\s,]+|[\s,]+$/g, '').trim();
             for (const item of body.split(/,\s*(?=[\d.]+\s)/)) {
@@ -11950,6 +11985,9 @@ MKS.module({
                         return;
                     }
                 }
+                plan = slotsToTypes(plan,
+                    (k) => (W.aao_types || []).some((t) => t[0] === k) || !!document.querySelector(`input.vehicle_checkbox[${k}]`),
+                    (id) => !!document.querySelector(`input.vehicle_checkbox[vehicle_type_id="${id}"]`));
                 if (pastDriving && driving) {
                     // The red box only counts vehicles that arrived: each vehicle on its way
                     // (anyone's) takes one need it fits off the list. Types we do not have
@@ -12248,7 +12286,7 @@ MKS.module({
                         : c.getAttribute(k) != null && c.getAttribute(k) !== '0')).length;
                     if (want[k] - got > 0 && (avail[k] || 0) <= got) missing[k] = want[k] - got;
                 }
-                report('sending', { mode, n: picked.length, km: far, short: shortage ? fewer(shortage) : '', shortText: shortage, note: ovdgNote, ids: picked.map((c) => c.value), longDrives, missing, caps });
+                report('sending', { seen: Object.fromEntries(Object.entries(avail).map(([k, n]) => [k, n - (want[k] || 0)])), mode, n: picked.length, km: far, short: shortage ? fewer(shortage) : '', shortText: shortage, note: ovdgNote, ids: picked.map((c) => c.value), longDrives, missing, caps });
                 btn.click();
             } catch (e) {
                 ctx.err(e);
@@ -12525,6 +12563,35 @@ MKS.module({
             try { saved = JSON.parse(sessionStorage.getItem(SESSION_KEY)); } catch (e) { saved = null; }
             saved = saved || {};
             const tried = new Map(saved.tried || []); // mission id or v<vehicle id> -> time of last attempt
+            // Missions skipped for a shortage: id -> { n: skips in a row, at, miss: { key: need } }.
+            // Each skip waits twice as long, until another job sees the missing units free.
+            const shortOf = new Map();
+            const SHORT_MAX_MIN = 30;
+            function noteShort(id, res) {
+                const seen = res.avail || res.seen;
+                if (seen) {
+                    for (const [wid, w] of shortOf) {
+                        const keys = Object.keys(w.miss);
+                        if (wid === id || !keys.length || !keys.every((k) => seen[k] >= w.miss[k])) continue;
+                        // Free again: back to the normal wait, counted from its last try.
+                        tried.set(wid, Math.min(tried.get(wid) || 0, w.at));
+                        shortOf.delete(wid);
+                    }
+                }
+                if (res.result !== 'skip' || res.held || !res.avail || !res.want) {
+                    if (res.result === 'sent' || res.result === 'unconfirmed' || res.emptyList) shortOf.delete(id);
+                    return;
+                }
+                const miss = {};
+                for (const [k, n] of Object.entries(res.want)) if ((res.avail[k] || 0) < n) miss[k] = n;
+                if (!Object.keys(miss).length) return; // too far away, not too few
+                const n = ((shortOf.get(id) || {}).n || 0) + 1;
+                shortOf.set(id, { n, at: Date.now(), miss });
+                if (shortOf.size > 1000) shortOf.delete(shortOf.keys().next().value);
+                if (holds.has(id)) return; // a big mission holding units looks again every minute
+                const wait = Math.max(ctx.cfg.retryMin, Math.min(SHORT_MAX_MIN, ctx.cfg.retryMin * 2 ** (n - 1)));
+                tried.set(id, Date.now() + (wait - ctx.cfg.retryMin) * 60000);
+            }
             // The quick lane's own "leave it for a while" (after a send, or while units drive
             // there). Kept apart from tried: when such a mission turns red (its patient needs an
             // ambulance), the main round must not be held back too.
@@ -13197,7 +13264,30 @@ MKS.module({
                     reloadWhenIdle();
                     return;
                 }
-                stop('Gestopt na 3 fouten op rij. Zie logboek.');
+                pause('3 fouten op rij, zie logboek');
+            }
+            // Something went wrong: stop, and start again by itself after 10 minutes, then 20,
+            // 40, 60. An hour without trouble starts the count over. Stop cancels it.
+            let restartTimer = null, pauses = 0, pausedAt = 0;
+            function pause(why) {
+                if (!ctx.cfg.autoStart) { stop(`Gestopt: ${why}`); return; }
+                if (Date.now() - pausedAt > 2 * 3600000) pauses = 0;
+                pausedAt = Date.now();
+                const min = Math.min(60, 10 * 2 ** pauses++);
+                stop(`Pauze van ${min} minuten: ${why}. Gaat daarna vanzelf verder.`);
+                clearTimeout(restartTimer);
+                restartTimer = setTimeout(() => { if (ctx.cfg.autoStart) start(true); }, min * 60000);
+            }
+            // Stopped by the player: stays off, also after a reload, until they press Start.
+            const OFF_KEY = 'mks.autoDispatch.stoppedByUser';
+            function userStop() {
+                clearTimeout(restartTimer);
+                GM_setValue(OFF_KEY, true);
+                if (running) stop(); else status('Gestopt.', 'idle');
+            }
+            function userStart() {
+                GM_setValue(OFF_KEY, false);
+                start();
             }
 
             // A game page that stays open for hours gets slow and heavy. Reload
@@ -13335,6 +13425,7 @@ MKS.module({
                     const vt = c.getAttribute('vehicle_type_id');
                     if (vtId) return vt === String(vtId);
                     if (own.has(vt)) return false; // kept for their own job (TS-BO, TS-GO, …)
+                    if (UNIT_TYPES[key] && UNIT_TYPES[key][0] === vt) return true;
                     return Number(c.getAttribute(key)) > 0;
                 }).map((c) => ({ c, km: Number(c.getAttribute('data-distance')) || 0 }))
                     .filter((x) => x.km <= (AIR_TYPES.has(x.c.getAttribute('vehicle_type_id')) ? ctx.cfg.airKm : ctx.cfg.maxKm))
@@ -13428,8 +13519,12 @@ MKS.module({
                             // minutes instead of opening it again every minute.
                             if (res.result === 'sent' || res.result === 'unconfirmed') quickHold.set(id, Date.now() + 20 * 60000);
                             // Waiting for a free MICU (Interfacilitair Transport): look again in 10 minutes,
-                            // not every round (49 such missions made 285 skips in one afternoon).
-                            else if (res.result === 'skip' && /MICU/.test(String(res.reason || ''))) quickHold.set(id, Date.now() + 10 * 60000);
+                            // then 20, 40 and 60 (every 10 minutes still made 215 skips in 8 hours).
+                            else if (res.result === 'skip' && /MICU/.test(String(res.reason || ''))) {
+                                const k = quickEmpty.get(id) || 0;
+                                quickEmpty.set(id, k + 1);
+                                quickHold.set(id, Date.now() + Math.min(60, 10 * 2 ** k) * 60000);
+                            }
                             else if (res.result === 'wait' || /niets te sturen|al voertuigen ter plaatse/.test(String(res.reason || ''))) {
                                 const k = quickEmpty.get(id) || 0;
                                 quickEmpty.set(id, k + 1);
@@ -13462,8 +13557,9 @@ MKS.module({
 
             // The patient loop: its own hidden window for started missions that only wait for
             // patient care (patientOnly). cycle() leaves those alone; the mission the other
-            // loop is on right now (mainId / patientId) is skipped by both.
-            let patientBusy = false, patientTimer = null, patientKick = null, patientId = null, mainId = null;
+            // loop is on right now (mainIds / patientId) is skipped by both.
+            let patientBusy = false, patientTimer = null, patientKick = null, patientId = null;
+            const mainIds = new Set(); // missions the main windows are on right now
             const patientTried = new Map(); // mission id -> look again after
             async function patientCycle() {
                 if (!running || stopped || patientBusy || reloadWanted || !ctx.cfg.patients || !ctx.cfg.patientLane) return;
@@ -13473,7 +13569,7 @@ MKS.module({
                     const now = Date.now();
                     for (const [id, t] of patientTried) if (t < now - 3600000) patientTried.delete(id);
                     const todo = [...document.querySelectorAll('#mission_list .missionSideBarEntry[mission_type_id]')]
-                        .filter((e) => patientOnly(e) && e.getAttribute('mission_id') !== mainId && !((patientTried.get(e.getAttribute('mission_id')) || 0) > now))
+                        .filter((e) => patientOnly(e) && !mainIds.has(e.getAttribute('mission_id')) && !((patientTried.get(e.getAttribute('mission_id')) || 0) > now))
                         .filter((e) => !ctx.cfg.onlyVisible || getComputedStyle(e).display !== 'none')
                         .sort((a, b) => creditsOf(b) - creditsOf(a)).slice(0, 5);
                     for (const entry of todo) {
@@ -13482,7 +13578,7 @@ MKS.module({
                         while (sent.length && sent[0] < hourAgo) sent.shift();
                         if (sent.length + inFlight >= ctx.cfg.maxPerHour) return;
                         const id = entry.getAttribute('mission_id');
-                        if (id === mainId) continue;
+                        if (mainIds.has(id)) continue;
                         const name = titleOf(entry);
                         const credits = creditsOf(entry);
                         const lat = Number(entry.getAttribute('latitude')), lon = Number(entry.getAttribute('longitude'));
@@ -13706,22 +13802,32 @@ MKS.module({
                     let req = await loadMissions();
                     const list = candidates();
                     const cellRuns = new Map();
-                    for (const entry of list) {
+                    // Several hidden windows side by side, each taking the next mission from the
+                    // one list. claimCars() keeps two of them from sending the same vehicle.
+                    const lane = async (k) => {
+                    await sleep(k * 2000); // not all pages loading at the same moment
+                    while (list.length) {
                         // A round over many missions takes minutes: answer new
                         // transport requests in between, not only at the start.
-                        await transports();
-                        if (!running || stopped || reloadWanted) break;
+                        if (k === 0) await transports();
+                        if (!running || stopped || reloadWanted) return;
+                        const entry = list.shift();
+                        if (!entry) return; // another window took the last one
                         const hourAgo = Date.now() - 3600000;
                         while (sent.length && sent[0] < hourAgo) sent.shift();
-                        if (sent.length + inFlight >= ctx.cfg.maxPerHour) { status(`Maximum van ${ctx.cfg.maxPerHour} per uur bereikt, wacht…`, 'warn'); break; }
+                        if (sent.length + inFlight >= ctx.cfg.maxPerHour) { status(`Maximum van ${ctx.cfg.maxPerHour} per uur bereikt, wacht…`, 'warn'); return; }
 
                         const id = entry.getAttribute('mission_id');
                         const name = titleOf(entry);
                         const credits = creditsOf(entry);
                         const lat = Number(entry.getAttribute('latitude')), lon = Number(entry.getAttribute('longitude'));
-                        curPos = Number.isFinite(lat) && Number.isFinite(lon) ? [lat, lon] : null;
-                        curCredits = credits;
+                        const pos = Number.isFinite(lat) && Number.isFinite(lon) ? [lat, lon] : null;
+                        // For the shortage list: set again after every wait, the other windows use it too.
+                        const here = () => { curPos = pos; curCredits = credits; };
                         if (id === patientId) continue; // the patient window is on it right now
+                        // The list is made once per round, and a round can take minutes: a mission
+                        // that ended meanwhile needs no window (76 in 8 hours).
+                        if (!document.getElementById(`mission_${id}`)) { shortOf.delete(id); continue; }
                         tried.set(id, Date.now());
                         const patientText = ctx.cfg.patients ? sidebarPatients(entry) : '';
                         const red = ctx.cfg.topUp && (sidebarMissing(entry) || patientText);
@@ -13740,7 +13846,7 @@ MKS.module({
                             status(`Bezig: ${name}`, 'busy');
                             const res = await runJob({ id, token: Date.now(), single: true, avoid: avoidCars(), me: W.user_id != null ? String(W.user_id) : '',
                                 teamTypes: loadTeamTypes('single'), transport: ctx.cfg.transport, destCost: Number(ctx.cfg.destCost), destKm: Number(ctx.cfg.destKm), ownKm: Number(ctx.cfg.ownKm), release: ctx.cfg.release, anyDept: ctx.cfg.anyDept });
-                            recordEvent({ kind: 'mission', single: true, id, name, type: keyOf(entry), credits, pos: curPos, result: res.result, mode: res.mode, km: res.km, car: res.car || undefined, reason: res.reason });
+                            recordEvent({ kind: 'mission', single: true, id, name, type: keyOf(entry), credits, pos, result: res.result, mode: res.mode, km: res.km, car: res.car || undefined, reason: res.reason });
                             if (res.result === 'sent' || res.result === 'unconfirmed') {
                                 if (res.mode === 'cell') { stats.transports++; tried.set(id, Date.now() - ctx.cfg.retryMin * 60000 + 60000); } else { stats.sent++; sent.push(Date.now()); }
                                 errorStreak = 0;
@@ -13755,7 +13861,7 @@ MKS.module({
                             } else {
                                 stats.errors++;
                                 addLog(name, `fout: ${res.reason}`, 'error');
-                                if (++errorStreak >= 3) { threeErrors(res.reason); break; }
+                                if (++errorStreak >= 3) { threeErrors(res.reason); return; }
                             }
                             await sleep(ctx.cfg.pauseSec * 1000);
                             continue;
@@ -13769,6 +13875,7 @@ MKS.module({
                         if (amb0 && !PATIENT_VT[entry.getAttribute('mission_type_id')]) p.slots.rtw = Math.max(Number(p.slots.rtw) || 0, amb0);
                         // With a red box the worker sends only what that box lists, so
                         // unknown full requirements do not matter.
+                        here();
                         if (!r && !red) {
                             stats.skipped++;
                             addNeed('other', 'Onbekend inzettype (inzetgegevens vernieuwen)', 0, id, name);
@@ -13785,20 +13892,24 @@ MKS.module({
                         }
 
                         status(`Bezig: ${name}`, 'busy');
-                        mainId = id;
+                        mainIds.add(id);
                         const res = await runJob({ id, token: Date.now(), slots: p.slots, vt: p.vt, vtCaptions: p.vtCaptions,
                             maxKm: ctx.cfg.maxKm, airKm: ctx.cfg.airKm, needAll: ctx.cfg.needAll, patients: ctx.cfg.patients, patientText, topUp: ctx.cfg.topUp,
                             ignoreShort: String(ctx.cfg.ignoreShort || '').split(',').map((s) => s.trim()).filter(Boolean),
                             bigPatients: Number(ctx.cfg.bigPatients) || 0, reserved: reservedFor(id, credits, true), ownJobOnly: ownJobOnly(),
-                            ovdgFrom: Number(ctx.cfg.ovdgFrom) || 0, avoid: avoidCars(), transport: ctx.cfg.transport, destCost: Number(ctx.cfg.destCost), destKm: Number(ctx.cfg.destKm), ownKm: Number(ctx.cfg.ownKm), release: ctx.cfg.release, anyDept: ctx.cfg.anyDept, patientVt: PATIENT_VT[entry.getAttribute('mission_type_id')], noRedirect: Object.keys(redirectedIds()), optionalAmb: !!amb0 }).finally(() => { mainId = null; });
+                            ovdgFrom: Number(ctx.cfg.ovdgFrom) || 0, avoid: avoidCars(), transport: ctx.cfg.transport, destCost: Number(ctx.cfg.destCost), destKm: Number(ctx.cfg.destKm), ownKm: Number(ctx.cfg.ownKm), release: ctx.cfg.release, anyDept: ctx.cfg.anyDept, patientVt: PATIENT_VT[entry.getAttribute('mission_type_id')], noRedirect: Object.keys(redirectedIds()), optionalAmb: !!amb0 }).finally(() => { mainIds.delete(id); });
+                        here();
                         // Sent short (needAll off) or skipped: both say what to buy.
                         if (!isPlanned(entry)) recordResult(res, id, name);
-                        recordEvent({ kind: 'mission', id, name, type: keyOf(entry), credits, pos: curPos, result: res.result, mode: res.mode, n: res.n, km: res.km,
+                        recordEvent({ kind: 'mission', id, name, type: keyOf(entry), credits, pos, result: res.result, mode: res.mode, n: res.n, km: res.km,
                             reason: res.reason, short: res.shortText ? fewer(res.shortText) : undefined, far: res.farTypes, held: res.held || undefined,
                             ...(res.result === 'skip' && res.want ? { avail: res.avail, want: res.want } : {}) });
-                        if (res.mode !== 'cell' && !isPlanned(entry)) updateHold(id, name, credits, res);
+                        if (res.mode !== 'cell' && !isPlanned(entry)) {
+                            updateHold(id, name, credits, res);
+                            noteShort(id, res);
+                        }
                         if (res.emptyList) tried.set(id, Date.now() + (res.finished ? 6 * 3600000 : 20 * 60000)); // finished: never again; else in about 20 minutes
-                        if (res.result === 'sent' || res.result === 'unconfirmed') recordLongDrives(curPos, res.longDrives, credits);
+                        if (res.result === 'sent' || res.result === 'unconfirmed') recordLongDrives(pos, res.longDrives, credits);
                         if (res.mode === 'cell' && (res.result === 'sent' || res.result === 'unconfirmed')) {
                             // More cars with arrestants: the next one in a minute.
                             stats.transports++;
@@ -13808,7 +13919,7 @@ MKS.module({
                             // can take many minutes). A release frees them all.
                             const runs = (cellRuns.get(id) || 0) + 1;
                             cellRuns.set(id, runs);
-                            if (!res.release && runs < 6) list.splice(list.indexOf(entry) + 1, 0, entry);
+                            if (!res.release && runs < 6) list.unshift(entry);
                             const where = res.release ? res.dest
                                 : `naar ${res.dest}${isNaN(res.km) ? '' : `, ${Number(res.km).toFixed(1)} km`}${res.cost ? `, ${res.cost}%` : ''}${res.noDept ? ', zonder afdeling' : ''}`;
                             addLog(name, `arrestanten ${res.car}: ${res.result === 'sent' ? '' : '(niet bevestigd) '}${where}`, res.release ? 'warn' : 'ok');
@@ -13834,14 +13945,20 @@ MKS.module({
                         } else {
                             stats.errors++;
                             addLog(name, `fout: ${res.reason}`, 'error');
-                            if (++errorStreak >= 3) { threeErrors(res.reason); break; }
+                            if (++errorStreak >= 3) { threeErrors(res.reason); return; }
                         }
                         await sleep(ctx.cfg.pauseSec * 1000);
                     }
+                    };
+                    const lanes = Math.max(1, Math.min(4, Number(ctx.cfg.mainWindows) || 1));
+                    // Wait for all of them, also when one fails: a round is only over when no window is busy.
+                    const ends = await Promise.allSettled(Array.from({ length: lanes }, (_, k) => lane(k)));
+                    const failed = ends.find((x) => x.status === 'rejected');
+                    if (failed) throw failed.reason;
                     if (running) status();
                 } catch (e) {
                     ctx.err(e);
-                    stop(`Gestopt: ${e.message}`);
+                    pause(e.message);
                 } finally {
                     busy = false;
                     saveSession();
@@ -13865,6 +13982,7 @@ MKS.module({
                     if (!resumed) alert('Automatisch alarmeren draait al in een ander tabblad. Stop het daar eerst.');
                     return;
                 }
+                clearTimeout(restartTimer);
                 running = true;
                 errorStreak = 0;
                 takeLock();
@@ -13917,8 +14035,8 @@ MKS.module({
             btn.style.marginLeft = '4px';
             btn.onclick = (ev) => {
                 ev.preventDefault();
-                if (running) stop();
-                else if (confirm('Automatisch alarmeren starten?\n\nHet script alarmeert je nieuwe inzetten met echte voertuigen tot je op Stop klikt.')) start();
+                if (running) userStop();
+                else if (confirm('Automatisch alarmeren starten?\n\nHet script alarmeert je nieuwe inzetten met echte voertuigen tot je op Stop klikt.')) userStart();
             };
             if (row) row.appendChild(btn);
             function paint() {
@@ -13929,9 +14047,9 @@ MKS.module({
             }
 
             ctx.actions([
-                { label: 'Start', kind: 'primary', run: start,
+                { label: 'Start', kind: 'primary', run: userStart,
                     confirm: 'Automatisch alarmeren starten?\n\nHet script alarmeert je nieuwe inzetten met echte voertuigen tot je op Stop klikt.' },
-                { label: 'Stop', kind: 'danger', run: () => stop() },
+                { label: 'Stop', kind: 'danger', run: userStop },
                 { label: 'Inzetgegevens vernieuwen', run: async () => {
                     missions = null;
                     GM_deleteValue(DATA_KEY);
@@ -14098,13 +14216,14 @@ MKS.module({
                 }
             });
             status();
-            if (saved.running) resume();
+            if (saved.running || (ctx.cfg.autoStart && !GM_getValue(OFF_KEY, false))) resume();
 
             return {
                 stop() {
                     // Turning the module off ends the session: no resume after a reload.
                     stopped = true;
                     running = false;
+                    clearTimeout(restartTimer);
                     clearInterval(timer);
                     clearInterval(teamTimer);
                     clearTimeout(teamKick);
@@ -14519,6 +14638,7 @@ MKS.module({
             152: ["TS-Spoor", 25000, 1, [0,17,27], "Incidentenbestrijder spoor", "all", 2],
             153: ["DB-RI", 25000, 2, [0,17], "?", "all", 6], 154: ["RIA", 6000, 0, [0,17], null, null, 0],
             155: ["DB-VI", 25000, 4, [0,17], "?", "all", 6], 156: ["VIA", 6000, 0, [0,17], null, null, 0],
+            157: ["DB-BRB", 45000, 3, [0,17], "Manschap Blusrobot", "all", 3],
         };
         // Never bought, by any path (needs, free spots, focus, projects): MICU. More MICUs
         // only bring more Interfacilitair Transport missions, so the shortage never ends.
@@ -14543,6 +14663,7 @@ MKS.module({
             'signalisatie voertuigen': 83, 'signalisatievoertuig': 83, 'tankautospuiten (terreinvaardig)': 6, 'schuimblusvoertuig': 130,
             'me flexbussen': 40, 'natuurbrandbestrijding uitrusting': 88, 'natuurbrandbestrijding vrachtwagen of haakarmbak': 88, 'bootaanhanger (woa of ba-rb)': 67, 'at materiaalwagens': 55,
             'strandvoertuigen (quad, dat-rb of khv)': 65, 'bereden brigade (paarden)': 73, 'politie helikopters': 28, 'politie helikopter': 28,
+            'fire_extinguisher_robot': 157, 'blusrobot': 157, 'blusrobots': 157,
             'dienstvoertuigen usar': 92, 'politie noodhulp': 22, 'me-ae': 64, 'vw-bb': 73, 'bb-a': 74,
         };
         const BY_NAME = {};
@@ -14641,6 +14762,7 @@ MKS.module({
         let unlocksAt = 0;
         let skipped = [];       // why other needs were passed over this round
         let failStreak = 0;
+        let pausedUntil = 0; // after 3 failed purchases in a row
         let lastSaid = ''; // the game's message after the last purchase
         let stopped = false;
         let busy = false;
@@ -15274,7 +15396,7 @@ MKS.module({
         // rider (tested: 6 trucks with 1 person each count as 6 Police Horses).
         // Filling the trucks you have is cheaper than buying more.
         const FILL_VT = { 73: 4 };
-        async function planFill(c, data) {
+        async function planFillCrew(c, data) {
             const v = VT[c.vt];
             const max = FILL_VT[c.vt];
             const edu = await education(v[4]);
@@ -15490,7 +15612,7 @@ MKS.module({
             const v = VT[c.vt];
             if (!v) return { skip: `${c.name}: onbekend voertuig` };
             if (FILL_VT[c.vt] && ctx.cfg.doVehicles) {
-                const fill = await planFill(c, data);
+                const fill = await planFillCrew(c, data);
                 if (fill) return fill;
             }
             if (v[4] === '?') return { skip: `${c.name}: opleiding voor ${v[0]} onbekend` };
@@ -16694,7 +16816,7 @@ MKS.module({
         }
 
         async function round() {
-            if (busy || stopped) return;
+            if (busy || stopped || Date.now() < pausedUntil) return;
             const other = lockHolder();
             if (other) {
                 const ago = (t) => `${Math.round((Date.now() - t) / 1000)} s`;
@@ -16861,7 +16983,12 @@ MKS.module({
                     if (aiLast && aiLast.label === next.label) aiJournalOutcome(aiLast.jid, { result: 'failed', said: lastSaid || null });
                     // A failure the script understands (an extension a small station cannot
                     // have yet) is handled, not a reason to stop everything.
-                    if (!why.known && ++failStreak >= 3) { stopped = true; ctx.status('Gestopt na 3 mislukte aankopen op rij. Zet de module uit en aan om opnieuw te starten.', { tone: 'error' }); }
+                    if (!why.known && ++failStreak >= 3) {
+                        failStreak = 0;
+                        pausedUntil = Date.now() + 30 * 60000;
+                        addLog('pauze van 30 minuten na 3 mislukte aankopen op rij, gaat daarna vanzelf verder', 'warn');
+                        ctx.status('Pauze van 30 minuten na 3 mislukte aankopen op rij. Gaat daarna vanzelf verder.', { tone: 'warn' });
+                    }
                 }
             } catch (e) {
                 ctx.err(e);
@@ -16885,7 +17012,7 @@ MKS.module({
                 return l && l.inst !== INSTANCE && Date.now() - l.at < 30000 ? l : null;
             } catch (e) { return null; }
         }
-        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261119230539' })); } catch (e) { /* ignore */ } };
+        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261226101244' })); } catch (e) { /* ignore */ } };
         const heartbeat = setInterval(() => { if (!lockHolder()) takeLock(); }, 10000);
         // Let go on reload or close, or the reloaded page waits 30 s for its own old lock
         // ("Draait al in een ander tabblad" with only one tab open).
@@ -17002,6 +17129,184 @@ MKS.module({
     },
 });
 
+/* ==== module: auto-claim ================================================== */
+MKS.module({
+    id: 'auto-claim',
+    name: 'Automatisch beloningen ophalen',
+    icon: '🎁',
+    category: 'auto',
+    description: 'Haalt vanzelf je dagelijkse loginbeloning op, opent het vakje van vandaag in de evenementenkalender (zoals de adventkalender) '
+        + 'en claimt voltooide taken en evenementen. Kijkt bij het openen van het spel, zodra het spel een nieuwe beloning meldt, en daarna af en toe. '
+        + 'Koopt niets en geeft nooit coins uit.',
+    at: 'ready',
+    frames: 'top',
+    pages: /^\/$/,
+    pageNote: 'Werkt op de kaartpagina. Laat het spel open staan.',
+    live: true,
+    warning: 'Deze module <b>claimt beloningen voor je</b> zonder te vragen. Het spel staat automatiseren niet toe; gebruik is op eigen risico.',
+    confirmOn: 'Automatisch beloningen ophalen claimt vanzelf je loginbeloning, kalendervakje en voltooide taken. Het spel staat automatiseren niet toe; gebruik is op eigen risico.\n\nAanzetten?',
+    settings: [
+        { key: 'daily', label: 'Dagelijkse loginbeloning', type: 'bool', default: true },
+        { key: 'calendar', label: 'Evenementenkalender', type: 'bool', default: true,
+            help: 'Opent alleen het groene vakje van vandaag, een keer per dag.' },
+        { key: 'tasks', label: 'Taken en evenementen', type: 'bool', default: true,
+            help: 'Claimt alles wat voltooid is op de pagina Taken en evenementen.' },
+        { key: 'checkMin', label: 'Kijken elke', type: 'number', default: 30, min: 5, max: 720, step: 5, unit: 'min' },
+    ],
+
+    run(ctx) {
+        const LAST = 'mks.autoClaim.lastCheck';
+        const CAL = 'mks.autoClaim.calendarDone';
+        const LOG = 'mks.autoClaim.log';
+        const MIN_GAP = 60 * 1000; // between checks started by a signal from the game
+        const MAX_ROUNDS = 5; // claiming a task can unlock the next one
+        const clean = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const loadLog = () => { try { return JSON.parse(GM_getValue(LOG, '[]')) || []; } catch (e) { return []; } };
+        const note = (text) => GM_setValue(LOG, JSON.stringify([{ at: Date.now(), text }, ...loadLog()].slice(0, 100)));
+        let busy = false;
+        let stopped = false;
+        let signal = null;
+
+        /* ---- Requests ----------------------------------------------------------- */
+        async function read(r, what) {
+            if (!r.ok) throw new Error(`${what}: ${r.status}`);
+            if (/^\/users\/sign_in/.test(new URL(r.url, location.origin).pathname)) throw new Error('niet ingelogd');
+            return new DOMParser().parseFromString(await r.text(), 'text/html');
+        }
+        const get = async (path) => read(await fetch(path, { credentials: 'same-origin' }), path);
+        const pathOf = (el, attr) => new URL(el.getAttribute(attr) || '', location.origin).pathname;
+        // Only same-site forms with exactly this path, and only when the game enabled the button.
+        const readyForms = (doc, path) => [...doc.querySelectorAll('form')]
+            .filter((f) => pathOf(f, 'action') === path && f.querySelector('button:not([disabled]), input[type="submit"]:not([disabled])'));
+        async function submit(form) {
+            const url = new URL(form.getAttribute('action'), location.origin);
+            const body = new URLSearchParams();
+            form.querySelectorAll('input[type="hidden"][name]').forEach((i) => body.append(i.name, i.value));
+            return read(await fetch(url.pathname + url.search, { method: 'POST', body, credentials: 'same-origin' }), url.pathname);
+        }
+
+        /* ---- Daily login bonus: /daily_bonuses, one enabled day button ----------- */
+        async function claimDaily() {
+            const path = '/daily_bonuses/collect';
+            const form = readyForms(await get('/daily_bonuses'), path)[0];
+            if (!form) return 0;
+            const day = clean(form.textContent);
+            await submit(form);
+            if (readyForms(await get('/daily_bonuses'), path).length) throw new Error('loginbeloning ophalen lukte niet');
+            note(`Loginbeloning opgehaald (${day})`);
+            return 1;
+        }
+
+        /* ---- Event calendar: /event-calendar, today's day is the green link ------ */
+        // Opening /event-calendar/<day> is what a click does. The link can stay green
+        // afterwards, so remember the day that was opened.
+        async function claimCalendar() {
+            const doc = await get('/event-calendar');
+            const link = [...doc.querySelectorAll('a.btn-success[href]')].find((a) => /^\/event-calendar\/\d+$/.test(pathOf(a, 'href')));
+            if (!link) return 0;
+            const label = clean(link.textContent);
+            const key = `${new Date().getFullYear()} ${label}`;
+            if (GM_getValue(CAL, '') === key) return 0;
+            await get(pathOf(link, 'href'));
+            GM_setValue(CAL, key);
+            note(`Kalendervakje geopend (${label})`);
+            return 1;
+        }
+
+        /* ---- Tasks and events: /tasks/index, one claim form per task ------------- */
+        // Every task is on the page more than once (category tabs), so go by its id.
+        async function claimTasks() {
+            const tried = new Set();
+            const idOf = (f) => new URL(f.getAttribute('action'), location.origin).searchParams.get('task_progress_id');
+            const open = (doc) => readyForms(doc, '/tasks/claim_reward').filter((f) => idOf(f));
+            let claimed = 0;
+            let doc = await get('/tasks/index');
+            for (let round = 0; round < MAX_ROUNDS && !stopped; round++) {
+                const forms = new Map();
+                open(doc).forEach((f) => { if (!tried.has(idOf(f)) && !forms.has(idOf(f))) forms.set(idOf(f), f); });
+                if (!forms.size) break;
+                for (const [id, form] of forms) {
+                    if (stopped) break;
+                    tried.add(id);
+                    await submit(form);
+                }
+                doc = await get('/tasks/index');
+                const left = new Set(open(doc).map(idOf));
+                claimed += [...forms.keys()].filter((id) => tried.has(id) && !left.has(id)).length;
+            }
+            const failed = new Set(open(doc).map(idOf).filter((id) => tried.has(id))).size;
+            if (claimed) note(`${claimed} ${claimed === 1 ? 'taak' : 'taken'} geclaimd`);
+            if (failed) throw new Error(`${failed} ${failed === 1 ? 'taak' : 'taken'} claimen lukte niet`);
+            return claimed;
+        }
+
+        /* ---- One check ----------------------------------------------------------- */
+        async function check(gap) {
+            if (busy || stopped) return;
+            // One tab at a time: the last check by any tab counts.
+            if (Date.now() - (Number(GM_getValue(LAST, 0)) || 0) < gap) return;
+            busy = true;
+            GM_setValue(LAST, Date.now());
+            try {
+                if (await MKS.remoteStop()) { ctx.status('Gestopt op afstand (STOP-bestand)', { tone: 'warn' }); return; }
+                let claimed = 0;
+                const errors = [];
+                // One failing part must not hold back the others.
+                for (const [key, claim] of [['daily', claimDaily], ['calendar', claimCalendar], ['tasks', claimTasks]]) {
+                    if (stopped) return;
+                    if (!ctx.cfg[key]) continue;
+                    try { claimed += await claim(); } catch (e) {
+                        // The calendar page only exists during an event.
+                        if (key === 'calendar' && /: 404$/.test(e.message)) continue;
+                        ctx.warn(key, e);
+                        errors.push(e.message);
+                    }
+                }
+                const time = new Date().toLocaleTimeString('nl-NL', { hour: '2-digit', minute: '2-digit' });
+                if (errors.length) {
+                    note(`Fout: ${errors.join('; ')}`);
+                    ctx.status(`Fout: ${errors.join('; ')}`, { tone: 'error' });
+                } else {
+                    ctx.status(claimed ? `${claimed} opgehaald om ${time}` : `Niets op te halen (${time})`, { tone: claimed ? 'ok' : 'idle' });
+                }
+            } finally {
+                busy = false;
+                ctx.refresh();
+            }
+        }
+        const interval = () => ctx.cfg.checkMin * 60 * 1000;
+
+        /* ---- Signals from the game ----------------------------------------------- */
+        // The game marks these menu items when there is something to collect.
+        const observer = new MutationObserver(() => {
+            const waiting = document.querySelector('#daily-bonus.daily_bonus_not_taken, #event-calendar-navbar.daily_bonus_not_taken, '
+                + '#menu_daily_rewards.daily_bonus_not_taken, #completed_tasks_counter:not(.hidden)');
+            if (!waiting || signal) return;
+            signal = setTimeout(() => { signal = null; check(MIN_GAP); }, 5000);
+        });
+        ['daily-bonus', 'event-calendar-navbar', 'menu_daily_rewards', 'completed_tasks_counter'].forEach((id) => {
+            const el = document.getElementById(id);
+            if (el) observer.observe(el, { attributes: true, attributeFilter: ['class'], childList: true });
+        });
+
+        /* ---- Dashboard ----------------------------------------------------------- */
+        ctx.panel((el) => {
+            const rows = loadLog().map((l) => `<tr><td class="mono">${ctx.esc(new Date(l.at).toLocaleString('nl-NL'))}</td><td>${ctx.esc(l.text)}</td></tr>`).join('');
+            el.innerHTML = `<h4 class="mks-h">Logboek</h4><div class="mks-tblwrap"><table class="mks-tbl"><tbody>
+                ${rows || '<tr><td class="mks-dim">Nog niets opgehaald.</td></tr>'}</tbody></table></div>`;
+        });
+        ctx.actions([{ label: 'Nu ophalen', kind: 'primary', run: () => check(0) }]);
+
+        // Looks every minute whether it is time, so a changed interval applies right away.
+        const timer = setInterval(() => check(interval()), 60 * 1000);
+        const first = setTimeout(() => check(MIN_GAP), 5000);
+        ctx.onSettings(() => {});
+        ctx.status('Wacht op eerste controle', { tone: 'idle' });
+
+        return { stop() { stopped = true; clearInterval(timer); clearTimeout(first); clearTimeout(signal); observer.disconnect(); } };
+    },
+});
+
 /* ==== module: log-github ================================================== */
 MKS.module({
     id: 'log-github',
@@ -17106,7 +17411,7 @@ MKS.module({
             const strip = (o) => { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return null; } };
             return {
                 at: new Date().toISOString(),
-                version: '1.7.0.20261119230539',
+                version: '1.7.0.20261226101244',
                 page: location.pathname,
                 income: incomeSummary(),
                 dispatch: {
