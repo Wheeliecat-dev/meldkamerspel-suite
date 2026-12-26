@@ -576,6 +576,18 @@ MKS.module({
             // (291 old Noodhulp shortages bought two levels and two cars a day later).
             return Math.min(t.missions, 30) * 1000 * (age < 24 ? 1 : age < 72 ? 0.3 : 0.05) * 0.5 ** buys.length;
         }
+        // Crews a shortage may have under way at once: one per 8 missions missed in the last
+        // 24 hours, at most 25. Only misses since the last purchase for it count, as that
+        // vehicle may have solved the earlier ones.
+        const MISSES_PER_CREW = 8;
+        const MAX_CREWS = 25;
+        function crewTarget(t, name) {
+            const since = Math.max(Date.now() - 86400000, ...((state.bought || {})[name] || []));
+            const missed = (t.pos || []).filter((p) => p[2] > since).length;
+            return Math.min(MAX_CREWS, Math.ceil(missed / MISSES_PER_CREW));
+        }
+        // Vehicles that wait for a training: only those are worth starting several of.
+        const crewed = (vts) => vts.some((id) => !NEVER_BUY.has(id) && VT[id] && VT[id][4] && VT[id][4] !== '?' && !FILL_VT[id]);
         function candidates(needs) {
             const now = Date.now();
             const out = [];
@@ -588,10 +600,13 @@ MKS.module({
                 // A project for this need is still under way (training, extension being
                 // built): wait for it instead of planning a second answer (a 400k police
                 // building for OvD-P while Ede's OvD-P crew waited for a classroom).
-                if (projects().some((p) => p.need === name)) continue;
+                // A big shortage is the exception: it trains more crews next to the running ones
+                // (5 Verkenningseenheden in training held up 200 missed missions a day).
                 const vts = vehiclesFor(name);
-                const value = value7d(t, name) * (vts.length && PLAIN.has(vts[0]) ? 1 : ctx.cfg.specialWeight);
-                out.push({ kind: 'vehicle', name, vts, value, at: centroid(t.pos), t });
+                const running = projects().filter((p) => p.need === name).length;
+                if (running && !(crewed(vts) && running < crewTarget(t, name))) continue;
+                const value = value7d(t, name) * (vts.length && PLAIN.has(vts[0]) ? 1 : ctx.cfg.specialWeight) / (1 + running);
+                out.push({ kind: 'vehicle', name, vts, value, at: centroid(t.pos), t, more: running > 0 });
             }
             for (const [name, t] of Object.entries(needs.other || {})) {
                 if (t.missions < ctx.cfg.minMissions || (state.cool[name] || 0) > now) continue;
@@ -1267,6 +1282,25 @@ MKS.module({
             }
             return cands;
         }
+        // One new building per shortage at a time: the last one bought for it counts until it
+        // has its vehicle (at most 7 days). Without this, 8 barracks (4M) were built in two
+        // hours for DAT-KMAR, as a building under construction was not seen as an answer.
+        function openPost(name, data) {
+            const e = (state.newPosts || {})[name];
+            if (!e) return null;
+            const b = data.buildings.find((x) => km(posOf(x), e.at) < 0.3);
+            const has = b && data.vehicles.some((x) => x.building_id === b.id && e.vts.includes(x.vehicle_type));
+            // Not in the list a day later: it was not built after all, or sold.
+            if (has || Date.now() - e.since > (b ? 7 : 1) * 86400000) { delete state.newPosts[name]; return null; }
+            return e;
+        }
+        // Why no new building may be bought for this need now ('' = go ahead).
+        function buildWait(c, types, data) {
+            if (openPost(c.name, data)) return 'wacht op het voertuig in het vorige nieuwe gebouw';
+            const coming = data.buildings.find((b) => types.includes(b.building_type) && b.enabled === false
+                && km(posOf(b), c.at) <= ctx.cfg.nearKm * 2);
+            return coming ? `${coming.caption} wordt nog gebouwd` : '';
+        }
         async function planVehicle(c, data) {
             // Of the types the name can mean, the first one an own building type can hold.
             const types = new Set(data.buildings.map((b) => b.building_type));
@@ -1286,13 +1320,20 @@ MKS.module({
             // Near buildings with an empty parking spot first (known from the spot scan),
             // so a free spot is used before money goes into a level elsewhere.
             const hasRoom = (b) => { const f = (state.spots || {})[b.id]; return f && f.max > f.used ? 1 : 0; };
-            const near = own.filter((o) => !c.at || o.d <= ctx.cfg.nearKm)
-                .sort((x, y) => hasRoom(y.b) - hasRoom(x.b) || x.d - y.d).slice(0, 3);
+            // A building bought for this need counts as near, also when it is a bit further away.
+            // More crews for a need that already has projects: buildings with one are left out,
+            // and more buildings are looked at.
+            const newPost = openPost(c.name, data);
+            const isNew = (b) => !!newPost && km(posOf(b), newPost.at) < 0.3;
+            const near = own.filter((o) => !c.at || o.d <= ctx.cfg.nearKm || isNew(o.b))
+                .filter((o) => !c.more || !projects().some((p) => p.building === o.b.id))
+                .sort((x, y) => hasRoom(y.b) - hasRoom(x.b) || x.d - y.d).slice(0, c.more ? 8 : 3);
             const reasons = [];
             let upgradeOpt = null; // a small station whose extension failed: upgrade it if nothing else fits
             for (const { b, d } of near) {
                 const info = await buildingInfo(b.id);
                 const gate = info.exts.find((e) => unlocks(e.text, c.vt));
+                if (gate && c.more) { reasons.push(`${b.caption}: uitbreiding nodig`); continue; } // extra crews: only where it fits now
                 const blockedHow = gate ? extBlocked(b, gate) : '';
                 if (blockedHow === 'small') {
                     // The extension failed here because the station is small: upgrade it first
@@ -1314,7 +1355,7 @@ MKS.module({
                     // Only when that type holds the vehicle without an extension too: a fire
                     // station needs "Grootschalige Geneeskundige Bijstand" for NHT and GGB as
                     // well, so two 1.4M stations bought "for NHT" (De Bilt, Bunnik) did not help.
-                    if (own != null && ctx.cfg.doBuild && c.at && await needsNoExtension(own, c.vt, data)) {
+                    if (own != null && ctx.cfg.doBuild && c.at && !buildWait(c, [own], data) && await needsNoExtension(own, c.vt, data)) {
                         // The small version (Brandweerkazerne / Politieopkomstbureau klein) costs half
                         // and can be upgraded later: the cheaper of the two that can be built.
                         const why = `voor ${v[0]}, direct klaar in plaats van uitbreiding in ${b.caption}`;
@@ -1322,7 +1363,7 @@ MKS.module({
                         const opts = [await planBuilding(c, [own], why, data)];
                         if (small != null && v[3].includes(small)) opts.push(await planBuilding(c, [small], `${why}, klein (later uit te bouwen)`, data));
                         const nb = opts.filter((x) => !x.skip).sort((x, y) => x.cost - y.cost)[0];
-                        if (nb) return nb;
+                        if (nb) return { ...nb, vts: c.vts };
                     }
                     if (staffLeft(b, data) < crewOf(c.vt)) { reasons.push(`${b.caption}: uitbreiding nodig, maar personeel ${Math.max(0, staffLeft(b, data))}/${crewOf(c.vt)} over`); continue; }
                     if (ctx.cfg.doExtensions && gate.cost) {
@@ -1339,7 +1380,7 @@ MKS.module({
                 if (full && !lvl) {
                     // A small station at its limit: upgrade it to a full one (24 hours), then a
                     // project buys the vehicle once there is room.
-                    if (info.smallExpand && info.smallExpand.cost && ctx.cfg.doLevels && staffLeft(b, data) >= crewOf(c.vt) && !projects().some((p) => p.building === b.id)) {
+                    if (!c.more && info.smallExpand && info.smallExpand.cost && ctx.cfg.doLevels && staffLeft(b, data) >= crewOf(c.vt) && !projects().some((p) => p.building === b.id)) {
                         const se = info.smallExpand;
                         return { label: `${b.caption} uitbouwen tot groot station (24 uur, voor ${v[0]})`, cost: se.cost,
                             run: () => hit(se.href, true), check: async () => !(await buildingInfo(b.id)).smallExpand,
@@ -1396,6 +1437,7 @@ MKS.module({
                     // staff left, and enough free people to crew it.
                     const tryAdd = async (ob) => {
                         if (projects().some((p) => p.building === ob.id)) return false;
+                        if (c.more && projects().filter((p) => p.need === c.name).length + group.length >= crewTarget(c.t, c.name)) return false;
                         const oinfo = await buildingInfo(ob.id);
                         if (oinfo.exts.some((e) => unlocks(e.text, c.vt))) return false; // needs an extension first
                         if (oinfo.used >= oinfo.max && !(ctx.cfg.doLevels && await nextLevel(ob.id))) return false; // full for good
@@ -1422,7 +1464,8 @@ MKS.module({
                             pool.splice(pool.indexOf(g.b), 1);
                             if (await tryAdd(g.b)) have.push(g.at);
                         }
-                    } else {
+                    }
+                    if (c.more || !(ctx.cfg.evenCover && coverable(c.vts))) {
                         // The ones nearest to the most places where the vehicle was missing,
                         // so the new vehicles spread over the problem areas.
                         const hits = new Map();
@@ -1430,7 +1473,7 @@ MKS.module({
                             const nearest = own.filter((o) => km(posOf(o.b), at) <= ctx.cfg.nearKm * 2).sort((x, y) => km(posOf(x.b), at) - km(posOf(y.b), at))[0];
                             if (nearest) hits.set(nearest.b.id, (hits.get(nearest.b.id) || 0) + 1);
                         }
-                        const extraBuildings = own.filter((o) => o.b.id !== b.id && hits.has(o.b.id)).sort((x, y) => hits.get(y.b.id) - hits.get(x.b.id));
+                        const extraBuildings = own.filter((o) => hits.has(o.b.id) && !group.some((p) => p.building === o.b.id)).sort((x, y) => hits.get(y.b.id) - hits.get(x.b.id));
                         for (const { b: ob } of extraBuildings) {
                             if (group.length >= ctx.cfg.groupMax || learnIds.length >= seats) break;
                             await tryAdd(ob);
@@ -1452,7 +1495,12 @@ MKS.module({
                 return buy;
             }
             if (upgradeOpt) return upgradeOpt;
-            if (!near.length && ctx.cfg.doBuild && c.at) return planBuilding(c, v[3], `voor ${v[0]}`, data);
+            if (!near.length && !c.more && ctx.cfg.doBuild && c.at) {
+                const wait = buildWait(c, v[3], data);
+                if (wait) return { skip: `${c.name} (${v[0]}): ${wait}` };
+                const nb = await planBuilding(c, v[3], `voor ${v[0]}`, data);
+                return nb.skip ? nb : { ...nb, vts: c.vts };
+            }
             return { skip: `${c.name} (${v[0]}): ${reasons.join('; ') || 'geen geschikt gebouw'}` };
         }
 
@@ -2003,7 +2051,7 @@ MKS.module({
             if (!btn) return { skip: `${c.name}: gebouwtype ${type} niet te bouwen` };
             const cost = num(btn.value);
             return {
-                label: `nieuw gebouw "${bname}" (${posts[0].d.toFixed(1)} km, ${why})`, cost, newBuilding: true,
+                label: `nieuw gebouw "${bname}" (${posts[0].d.toFixed(1)} km, ${why})`, cost, newBuilding: true, postAt: [post[0], post[1]],
                 run: async () => {
                     // Right before buying, the building list fresh from the game: another tab or
                     // another computer running this script may have built here meanwhile.
@@ -2541,6 +2589,7 @@ MKS.module({
             if (step.newBuilding || /^uitbreiding/.test(step.label)) unlocksAt = 0; // only buildings and extensions unlock missions
             data.credits -= step.cost || 0;
             if (step.newBuilding) data.built = true;
+            if (step.newBuilding && step.vts) (state.newPosts = state.newPosts || {})[step.need] = { at: step.postAt, vts: step.vts, since: Date.now() };
             if (!step.cost) eduCache = null; // a classroom was taken
             // A new building: plan its vehicle again soon, not after half an hour. With plenty
             // of credits every need comes back soon (each purchase halves its value, see value7d).
