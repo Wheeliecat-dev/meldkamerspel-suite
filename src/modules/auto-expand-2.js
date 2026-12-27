@@ -1534,7 +1534,7 @@
         }
 
         return { VT, BUILDING, EDU, vehiclesFor, scanBuilding, scanLevel, scanMarket, scanForm, scanPeople, scanCrew, scanAlerts, formBody, text, amount,
-            km, site, park, route, fits, staffLeft, crewOf, weekly, readWishes, planNeeds, planFill, buildPrice, freePosts, compactTypes, planUnlocks, createRunner, workerMain, ioFor };
+            km, canon, site, park, route, fits, staffLeft, crewOf, weekly, readWishes, planNeeds, planFill, buildPrice, freePosts, compactTypes, planUnlocks, createRunner, workerMain, ioFor };
     };
 
     MKS.module({
