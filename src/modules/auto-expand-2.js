@@ -812,6 +812,7 @@
             let fresh = []; // vehicles bought that the vehicle list does not show yet
             let skipped = [], rank = [], picksLeft = 0, lastRound = null, home = [52.1, 5.3];
             const tiles = {};
+            let bare = new Map(); // vehicles nobody is assigned to: id -> { b, vt }
             let newest = new Map(), roomsAt = 0, teamAt = 0; // newest: the last vehicle of a type per building
             const now = () => Date.now();
             class Halt extends Error {}
@@ -885,6 +886,7 @@
                 const put = (id, vt) => { if (!cars.has(id)) cars.set(id, []); cars.get(id).push(vt); };
                 for (const x of v) put(x.building_id, x.vehicle_type);
                 for (const x of fresh) put(x.b, x.vt);
+                bare = new Map(v.filter((x) => !x.assigned_personnel_count).map((x) => [String(x.id), { b: x.building_id, vt: x.vehicle_type }]));
                 newest = new Map();
                 for (const x of [...v.map((x) => ({ id: String(x.id), b: x.building_id, vt: x.vehicle_type })), ...fresh]) {
                     const k = `${x.b}:${x.vt}`;
@@ -1020,6 +1022,12 @@
                 const why = p.need === 'Lege plek' ? 'lege plek' : `voor ${p.need}`;
                 const wanted = p.wants;
                 delete p.wants;
+                // The vehicle is there, only its crew has to be trained.
+                if (p.own && !p.car) {
+                    if (!bare.has(p.own)) return drop(p);
+                    if (!(await crew(p, s, key, need, wanted))) return;
+                    p.car = p.own;
+                }
                 // The order went out but the answer never came (reload, lost line): it is there after all.
                 const had = s.cars.filter((vt) => vt === p.vt).length;
                 if (!p.car && p.had != null && had > p.had) {
@@ -1437,6 +1445,18 @@
                 skipped.push(...plan.skipped);
                 const add = (x) => st.projects.push({ b: x.b, name: x.name, vt: x.vt, need: x.need, value: x.value, cost: x.cost, at: now() });
                 plan.picks.forEach(add);
+                // A new building brings a vehicle of its own (headquarters: an OvD-P), and nobody
+                // there can drive it. For what missions wait for: train and assign a crew.
+                if (cfg.doVehicles) {
+                    let left = 10 - st.projects.filter((p) => p.own).length;
+                    for (const [id, x] of bare) {
+                        if (left <= 0) break;
+                        const s = byId.get(x.b), t = VT[x.vt], w = t && t[4] && t[5] === 'all' && t[2] > 0 && !NEVER_BUY.has(x.vt) && wishes.find((y) => y.vts.includes(x.vt));
+                        if (!w || !s || !s.spec || s.off || s.staff < crewOf(x.vt) || (st.refused[`${x.b}:${x.vt}`] || 0) > now() || st.projects.some((p) => p.b === x.b)) continue;
+                        st.projects.push({ b: x.b, name: s.name, vt: x.vt, need: w.name, value: w.credits, cost: 0, at: now(), own: id });
+                        left--;
+                    }
+                }
                 if (cfg.fillSpots && cfg.doVehicles) {
                     const kinds = new Set([cfg.fillFire && 8, cfg.fillAmb && 16, cfg.fillPol && 22].filter(Boolean));
                     planFill({ sites: usable, busy: new Set(st.projects.map((p) => p.b)), refused: isRefused, kinds, max: 25 }).forEach(add);

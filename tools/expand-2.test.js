@@ -45,7 +45,11 @@ class Game {
         if (post) assert.strictEqual(opt.headers['X-CSRF-Token'], 'tok');
         if (/^\/tiles/.test(p)) return out({ posts: p === '/tiles/52_5.json' ? this.posts : [] });
         if (p === '/api/buildings') return out(this.b.map((b) => ({ ...b })));
-        if (p === '/api/vehicles') return out(this.v);
+        if (p === '/api/vehicles') {
+            const on = {};
+            for (const l of Object.values(this.people)) for (const y of l) if (y.car) on[y.car] = (on[y.car] || 0) + 1;
+            return out(this.v.map((v) => ({ ...v, assigned_personnel_count: on[v.id] || null })));
+        }
         if (p === '/api/credits') return out({ credits_user_current: this.credits, credits_user_total: 1 });
         if (p === '/einsaetze.json') return out(this.types || []);
         if (p === '/api/alliance_buildings') return out([]);
@@ -170,6 +174,18 @@ const tests = {
         await r.once();
         assert.deepStrictEqual(cars(g, 11).sort(), [2, 3], 'spread over both stations');
         for (const v of g.v) assert.strictEqual(g.people[v.building_id].filter((p) => p.car === v.id).length, 2);
+        assert.deepStrictEqual(r.warns(), []);
+    },
+    async 'the vehicle a new headquarters brings along: its crew is trained and assigned, nothing bought'() {
+        const g = new Game({ buildings: [{ id: 2, building_type: 11, personal_count: 2 }, { id: 4, building_type: 8, personal_count: 0 }], vehicles: [{ building_id: 2, vehicle_type: 35 }] });
+        const r = play(g, { needs: { 'Officier van Dienst - Politie': need(9000, 20) }, cfg: { doExtensions: false } });
+        await r.once();
+        assert.deepStrictEqual(g.classes.map((c) => [c.key, c.ids.length]), [['ovd_p', 2]]); // the spare seat goes to a colleague
+        g.finish(); r.later();
+        await r.once();
+        assert.deepStrictEqual([g.people[2].filter((p) => p.car === 1).length, g.v.length, g.spentAll, r.state.projects.length], [1, 1, 0, 0]);
+        await r.once();
+        assert.strictEqual(r.state.projects.length, 0, 'crewed: left alone');
         assert.deepStrictEqual(r.warns(), []);
     },
     async 'queued by another module: waits for the bigger station, then level, vehicle and crew'() {
