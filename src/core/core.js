@@ -1186,5 +1186,8 @@ const MKS = (() => {
         });
     }
 
-    return { module, boot, esc, nl, W, IS_TOP, remoteStop };
+    // The pure logic of another module (def.engine), whether that module is on or not.
+    const engine = (id) => (byId[id] || {}).engine || null;
+
+    return { module, engine, boot, esc, nl, W, IS_TOP, remoteStop };
 })();

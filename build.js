@@ -51,6 +51,7 @@ const MODULES = [
     'building-share',
     'vehicle-scrap',
     'personnel-assign',
+    'idle-specialists',
     'auto-dispatch',
     'auto-dispatch-2',
     'mission-share',
@@ -61,7 +62,7 @@ const MODULES = [
 ];
 
 // Only in the beta build, still being tested. Stable leaves them out.
-const BETA_ONLY = ['auto-dispatch', 'auto-dispatch-2', 'vehicle-status-bar', 'building-price', 'building-share', 'vehicle-scrap', 'personnel-assign', 'mission-share', 'auto-expand', 'auto-expand-2', 'auto-claim', 'log-github', 'hide-mission-markers', 'build-queue'];
+const BETA_ONLY = ['auto-dispatch', 'auto-dispatch-2', 'vehicle-status-bar', 'building-price', 'building-share', 'vehicle-scrap', 'personnel-assign', 'idle-specialists', 'mission-share', 'auto-expand', 'auto-expand-2', 'auto-claim', 'log-github', 'hide-mission-markers', 'build-queue'];
 
 const read = (p) => fs.readFileSync(path.join(__dirname, p), 'utf8').replace(/\r\n/g, '\n').trimEnd();
 
