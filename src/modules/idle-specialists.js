@@ -208,7 +208,7 @@
             const log = [];
             const note = (text, tone = 'ok') => { log.unshift({ at: new Date().toLocaleTimeString('nl-NL'), text, tone }); log.length = Math.min(log.length, 200); ctx.refresh(); };
             // Places the game would not sell, and until when not to try them again.
-            const NO_KEY = 'mks.idleSpecialists.refused.v1';
+            const NO_KEY = 'mks.idleSpecialists.refused.v2';
             const refusals = Object.fromEntries(Object.entries(read(NO_KEY, {})).filter(([, until]) => until > Date.now()));
             const refuse = (b, what, days) => { refusals[`${b}:${what}`] = Date.now() + days * 86400000; GM_setValue(NO_KEY, JSON.stringify(refusals)); };
             const saveScan = () => GM_setValue(SCAN_KEY, JSON.stringify(scan));
@@ -353,7 +353,8 @@
                 const dear = (cost) => no(`plek kost ${nl(cost)} in plaats van ${nl(x.place)} credits, niet gekocht`);
                 const p = await look();
                 if (x.act === 'level') {
-                    if (p.max != null && p.used < p.max) return 0;
+                    // A free spot can be one that is kept for another type: ask the shop.
+                    if (p.max != null && p.used < p.max && E.scanMarket(await page(`/buildings/${x.b}/vehicles/new`)).some((m) => m.vt === x.vt && !m.off)) return 0;
                     const read = async () => E.scanLevel(await page(`/buildings/${x.b}/expand`));
                     const next = await read();
                     if (!next) return no('geen level te koop', 'level', 14);
@@ -364,7 +365,7 @@
                     return next.cost;
                 }
                 if (x.act === 'ext') {
-                    const offer = p.exts.find((e) => (!x.small && e.id === x.ext) || E.canon(e.text).startsWith(E.canon(x.extName))); // small stations number them differently
+                    const offer = E.offerOf(p.exts, x.extName);
                     if (!offer || !offer.cost) return no(`uitbreiding "${x.extName}" is hier nu niet te koop`, x.ext, 3);
                     if (offer.cost > x.place) return dear(offer.cost);
                     const said = E.scanAlerts(await postTo(offer.href));

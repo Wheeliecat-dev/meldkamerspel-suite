@@ -1,4 +1,4 @@
-/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261227125001 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
+/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261227131041 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
 
 /* eslint-disable no-console */
 /* ============================================================================
@@ -43,7 +43,7 @@ const MKS = (() => {
 
     const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const IS_TOP = window.top === window.self;
-    const VERSION = '1.7.0.20261227125001';
+    const VERSION = '1.7.0.20261227131041';
     const CHANNEL = 'beta';
     const STATE_KEY = 'mks.suite.v1';
     const LAST_KEY = 'mks.suite.lastView';
@@ -11294,7 +11294,7 @@ function sweepAll(ctx) {
         return out;
     }
 
-    function makePlan({ E, buildings, vehicles, people, wishes = [], reserved = new Set(), taken = new Set(), eduKeys = {}, maxPerType = 25, maxPlace = 0, refused = () => false }) {
+    function makePlan({ E, buildings, vehicles, people, wishes = [], reserved = new Set(), taken = new Set(), eduKeys = {}, maxPerType = 25, maxPlace = 0, maxUpgrade = 0, queued = [], refused = () => false }) {
         const carsAt = new Map();
         for (const v of vehicles) { if (!carsAt.has(v.building_id)) carsAt.set(v.building_id, []); carsAt.get(v.building_id).push(v.vehicle_type); }
         const sites = buildings.filter((b) => b.enabled !== false).map((b) => E.site(b, carsAt.get(b.id) || []));
@@ -11335,18 +11335,26 @@ function sweepAll(ctx) {
         }).filter((x) => x.vts.length);
         const worth = (x) => x.w.credits / (1 + x.k);
         const buy = [], places = [], waiting = [];
-        const step = (s, vt) => E.route(s, vt, (d) => refused(s.id, Array.isArray(d) ? d[0] : d));
+        function step(s, vt) {
+            const no = (d) => refused(s.id, Array.isArray(d) ? d[0] : d), go = E.route(s, vt, no);
+            // A small station at its last level: made a full one, it has levels again.
+            if (go.act !== 'full' || !s.small || s.spec.lv[s.level] != null || no('upgrade')) return go;
+            const level = E.BUILDING[s.type === 17 ? 0 : 5].lv[s.level];
+            return level == null ? go : { act: 'upgrade', cost: 700000 + level + E.VT[vt][1] };
+        }
         function placed(x, s) {
             for (const [o, d] of x.near) x.near.set(o, Math.min(d, E.km(o.pos, s.pos)));
             x.k++;
             x.room--;
         }
+        // What the builder finishes for this module counts as there.
+        for (const q of queued) { const x = list.find((y) => y.w.name === q.need), s = byId.get(q.b); if (x && s) placed(x, s); }
         // Extensions being built for people who are ready: those vehicles are on their way.
         for (const x of list) for (const vt of x.vts) for (const s of x.near.keys()) {
             if (x.room <= 0 || step(s, vt).act !== 'wait') continue;
             const pids = take(s.id, trainingKey(E, vt, eduKeys), crewNeed(E, vt));
             if (!pids) continue;
-            waiting.push({ b: s.id, name: s.name, vt, need: x.w.name, pids });
+            waiting.push({ b: s.id, name: s.name, vt, need: x.w.name, value: worth(x), pids });
             placed(x, s);
         }
         function pass(allowed, onPick) {
@@ -11367,7 +11375,7 @@ function sweepAll(ctx) {
                 });
                 if (!top) { live.shift(); continue; }
                 const { s, vt, key, n, go } = top;
-                onPick({ b: s.id, name: s.name, vt, key, pids: take(s.id, key, n), need: x.w.name, gap: Math.round(top.gap) }, s, go);
+                onPick({ b: s.id, name: s.name, vt, key, pids: take(s.id, key, n), need: x.w.name, value: worth(x), gap: Math.round(top.gap) }, s, go);
                 placed(x, s);
                 if (x.room <= 0) live.shift();
             }
@@ -11379,9 +11387,10 @@ function sweepAll(ctx) {
         });
         // Then the places themselves. A level is there at once, so its vehicle comes along.
         // An extension or a bigger station takes days: only that is paid now, and the
-        // vehicle shows up in this list once it is ready. One building project at a time.
+        // vehicle is left to the builder. One building project at a time.
         const upgrading = new Set();
-        pass((s, vt, go) => !upgrading.has(s) && go.cost - E.VT[vt][1] <= maxPlace && (go.act === 'level' || (['ext', 'upgrade'].includes(go.act) && !s.busyBuilding)), (pick, s, go) => {
+        pass((s, vt, go) => maxPlace > 0 && !upgrading.has(s) && (go.act === 'upgrade' ? upgrading.size < maxUpgrade && !s.busyBuilding
+            : go.cost - E.VT[vt][1] <= maxPlace && (go.act === 'level' || (go.act === 'ext' && !s.busyBuilding))), (pick, s, go) => {
             const car = E.VT[pick.vt][1];
             if (go.act === 'level') {
                 places.push({ ...pick, act: 'level', place: go.cost - car, cost: go.cost });
@@ -11435,7 +11444,9 @@ function sweepAll(ctx) {
         settings: [
             { key: 'buffer', label: 'Credits bewaren', type: 'number', default: 100000, min: 0, max: 1000000000, step: 50000, unit: 'cr', help: 'Dit bedrag blijft altijd staan.' },
             { key: 'maxPlace', label: 'Hoogste prijs voor een plek', type: 'number', default: 250000, min: 0, max: 2000000, step: 50000, unit: 'cr',
-                help: 'Zoveel mag een level of uitbreiding voor één voertuig kosten, boven op het voertuig zelf. 0 = nooit plekken bijkopen. Een klein station vergroten kan vanaf 850.000.' },
+                help: 'Zoveel mag een level of uitbreiding voor één voertuig kosten, boven op het voertuig zelf. 0 = nooit plekken bijkopen.' },
+            { key: 'maxUpgrade', label: 'Kleine stations vergroten, hoogstens', type: 'number', default: 3, min: 0, max: 50, step: 1, unit: 'per keer',
+                help: 'Een vol klein station krijgt pas weer plek als het een groot station wordt: ongeveer 640.000 credits en 24 uur, daarna nog een level en het voertuig. 0 = nooit. Valt niet onder de hoogste prijs hierboven.' },
             { key: 'maxPerType', label: 'Hoogstens per tekort', type: 'number', default: 25, min: 1, max: 200, step: 1,
                 help: 'Nooit meer voertuigen dan dit per tekort in één lijst. Bij een klein tekort minder.' },
             { advanced: true, key: 'lanes', label: 'Gelijktijdige verzoeken bij de scan', type: 'number', default: 3, min: 1, max: 4, step: 1 },
@@ -11459,7 +11470,7 @@ function sweepAll(ctx) {
             const log = [];
             const note = (text, tone = 'ok') => { log.unshift({ at: new Date().toLocaleTimeString('nl-NL'), text, tone }); log.length = Math.min(log.length, 200); ctx.refresh(); };
             // Places the game would not sell, and until when not to try them again.
-            const NO_KEY = 'mks.idleSpecialists.refused.v1';
+            const NO_KEY = 'mks.idleSpecialists.refused.v2';
             const refusals = Object.fromEntries(Object.entries(read(NO_KEY, {})).filter(([, until]) => until > Date.now()));
             const refuse = (b, what, days) => { refusals[`${b}:${what}`] = Date.now() + days * 86400000; GM_setValue(NO_KEY, JSON.stringify(refusals)); };
             const saveScan = () => GM_setValue(SCAN_KEY, JSON.stringify(scan));
@@ -11524,7 +11535,8 @@ function sweepAll(ctx) {
             // building could each take the other's new vehicle for their own.
             function builderBusy() {
                 const open = (read('mks.autoExpand2.state.v1', {}) || {}).projects || [];
-                return { reserved: new Set(open.flatMap((p) => p.people || []).map(String)), taken: new Set(open.map((p) => Number(p.b))) };
+                const all = [...open, ...inbox()];
+                return { reserved: new Set(all.flatMap((p) => p.people || []).map(String)), taken: new Set(all.map((p) => Number(p.b))) };
             }
             async function makeList() {
                 const [buildings, vehicles, c] = await Promise.all([json('/api/buildings'), json('/api/vehicles'), json('/api/credits')]);
@@ -11532,16 +11544,31 @@ function sweepAll(ctx) {
                 const builder = read('mks.autoExpand2.state.v1', {}) || {};
                 const { wishes } = E.readWishes({ needs: read('mks.autoDispatch.needs.v1', {}), drives: [], cfg: { minMissions: 2, specialWeight: 1 }, now: Date.now() });
                 plan = makePlan({ E, buildings, vehicles, people: scan.people, wishes, eduKeys: builder.eduKeys || {}, ...builderBusy(), maxPerType: ctx.cfg.maxPerType,
-                    maxPlace: ctx.cfg.maxPlace, refused: (b, what) => (refusals[`${b}:${what}`] || 0) > Date.now() });
+                    maxPlace: ctx.cfg.maxPlace, maxUpgrade: ctx.cfg.maxUpgrade, queued: queue(), refused: (b, what) => (refusals[`${b}:${what}`] || 0) > Date.now() });
                 plan.wishes = wishes.length;
             }
+            /* What takes days goes to Automatisch uitbreiden 2.0: it keeps the crew reserved,
+             * and buys the vehicle (and a level, after an upgrade) once the place is there. */
+            const INBOX_KEY = 'mks.autoExpand2.inbox.v1';
+            const inbox = () => read(INBOX_KEY, []);
+            const queue = () => {
+                const out = [...inbox(), ...((read('mks.autoExpand2.state.v1', {}) || {}).projects || []).filter((p) => p.q)];
+                return out.filter((x, i) => out.findIndex((y) => y.q === x.q) === i);
+            };
+            function enqueue(x, hold) {
+                if (queue().some((q) => q.b === x.b)) return false; // one per building
+                GM_setValue(INBOX_KEY, JSON.stringify([...inbox(), { q: `${x.b}:${x.vt}:${Date.now()}`, b: x.b, name: x.name, vt: x.vt, need: x.need, value: x.value, people: x.pids, at: Date.now(), ...(hold ? { hold } : {}) }]));
+                return true;
+            }
+
             // What the button does: ticked types, best first, as far as the credits go.
             function chosen() {
-                if (!plan) return { crew: [], buy: [], places: [], cost: 0, short: 0, n: 0 };
+                if (!plan) return { crew: [], buy: [], places: [], hand: [], cost: 0, short: 0, n: 0 };
                 let left = credits - ctx.cfg.buffer, short = 0;
                 const pay = (x) => { if (off.has(x.vt)) return false; if (x.cost > left) { short++; return false; } left -= x.cost; return true; };
                 const crew = plan.crew.filter((x) => !off.has(x.vt)), buy = plan.buy.filter(pay), places = plan.places.filter(pay);
-                return { crew, buy, places, short, cost: [...buy, ...places].reduce((n, x) => n + x.cost, 0), n: crew.length + buy.length + places.length };
+                const hand = plan.waiting.filter((x, i, all) => !off.has(x.vt) && all.findIndex((y) => y.b === x.b) === i);
+                return { crew, buy, places, hand, short, cost: [...buy, ...places].reduce((n, x) => n + x.cost, 0), n: crew.length + buy.length + places.length + hand.length };
             }
 
             /* ----------------------------------------------------------------
@@ -11588,7 +11615,8 @@ function sweepAll(ctx) {
                 const dear = (cost) => no(`plek kost ${nl(cost)} in plaats van ${nl(x.place)} credits, niet gekocht`);
                 const p = await look();
                 if (x.act === 'level') {
-                    if (p.max != null && p.used < p.max) return 0;
+                    // A free spot can be one that is kept for another type: ask the shop.
+                    if (p.max != null && p.used < p.max && E.scanMarket(await page(`/buildings/${x.b}/vehicles/new`)).some((m) => m.vt === x.vt && !m.off)) return 0;
                     const read = async () => E.scanLevel(await page(`/buildings/${x.b}/expand`));
                     const next = await read();
                     if (!next) return no('geen level te koop', 'level', 14);
@@ -11599,7 +11627,7 @@ function sweepAll(ctx) {
                     return next.cost;
                 }
                 if (x.act === 'ext') {
-                    const offer = p.exts.find((e) => (!x.small && e.id === x.ext) || E.canon(e.text).startsWith(E.canon(x.extName))); // small stations number them differently
+                    const offer = E.offerOf(p.exts, x.extName);
                     if (!offer || !offer.cost) return no(`uitbreiding "${x.extName}" is hier nu niet te koop`, x.ext, 3);
                     if (offer.cost > x.place) return dear(offer.cost);
                     const said = E.scanAlerts(await postTo(offer.href));
@@ -11621,6 +11649,9 @@ function sweepAll(ctx) {
                 const todo = chosen(), jobs = [...todo.crew, ...todo.buy, ...todo.places];
                 let crewed = 0, bought = 0, placed = 0, spent = 0, bad = 0;
                 try {
+                    // Extensions that were already being built: the builder takes it from here.
+                    const handed = todo.hand.filter((x) => enqueue(x)).length;
+                    if (handed) note(`${handed} voertuig(en) in de wachtrij van Automatisch uitbreiden 2.0 gezet`);
                     for (const [i, x] of jobs.entries()) {
                         if (stopAsked) break;
                         if (i % 20 === 0 && await MKS.remoteStop()) { note('gestopt: STOP-bestand in je log-repository', 'warn'); break; }
@@ -11634,7 +11665,8 @@ function sweepAll(ctx) {
                                 if (paid == null) continue;
                                 if (paid) { placed++; spent += paid; }
                                 if (x.act !== 'level') {
-                                    note(`${x.name}: ${x.act === 'ext' ? `uitbreiding "${x.extName}"` : 'station vergroten'} gestart (${nl(paid)} cr), ${VTN(x.vt)} volgt als het klaar is`);
+                                    enqueue(x, x.act === 'upgrade' ? Date.now() + 24.5 * 3600000 : 0);
+                                    note(`${x.name}: ${x.act === 'ext' ? `uitbreiding "${x.extName}"` : 'station vergroten'} gestart (${nl(paid)} cr), ${VTN(x.vt)} staat in de wachtrij van Automatisch uitbreiden 2.0`);
                                     bad = 0;
                                     continue;
                                 }
@@ -11685,7 +11717,7 @@ function sweepAll(ctx) {
             }
             function buttons() {
                 if (gone) return;
-                const c = chosen(), n = c.n, levels = c.places.filter((x) => x.act === 'level').length, slow = c.places.length - levels;
+                const c = chosen(), n = c.n, levels = c.places.filter((x) => x.act === 'level').length, exts = c.places.filter((x) => x.act === 'ext').length, ups = c.places.length - levels - exts;
                 const open = scan && !scan.complete && Date.now() - scan.at < 12 * 3600000;
                 ctx.actions(busy ? [{ label: 'Stop', kind: 'danger', run: () => { stopAsked = true; } }] : [
                     { label: open ? 'Verder scannen' : 'Scan alle gebouwen', kind: n ? '' : 'primary', run: () => { job('scan', () => doScan(open)); },
@@ -11693,7 +11725,8 @@ function sweepAll(ctx) {
                     { label: 'Lijst bijwerken', hidden: !scan, title: 'Zelfde scan, met de voertuigen, plekken en tekorten van nu', run: () => { job('lijst', async () => {}); } },
                     { label: `Koop en bemant (${n})`, kind: 'primary', hidden: !n, run: () => { job('kopen', doList); },
                         confirm: [`Samen ${nl(c.cost)} credits:`, c.buy.length && `- ${c.buy.length} voertuig(en) met hun personeel erop`, levels && `- ${levels} level(s), elk met een voertuig en personeel`,
-                            slow && `- ${slow} uitbreiding(en), de voertuigen daarvoor koop je later`, c.crew.length && `- ${c.crew.length} voertuig(en) die je al hebt bemannen (gratis)`, '\nDoorgaan?'].filter(Boolean).join('\n') },
+                            exts && `- ${exts} uitbreiding(en)`, ups && `- ${ups} klein(e) station(s) vergroten (24 uur)`,
+                            exts + ups + c.hand.length && `- ${exts + ups + c.hand.length} voertuig(en) in de wachtrij: Automatisch uitbreiden 2.0 koopt en bemant ze zodra de plek klaar is, buiten dit bedrag`, c.crew.length && `- ${c.crew.length} voertuig(en) die je al hebt bemannen (gratis)`, '\nDoorgaan?'].filter(Boolean).join('\n') },
                 ]);
             }
             const table = (head, rows) => `<div class="mks-tblwrap"><table class="mks-tbl"><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
@@ -11711,7 +11744,7 @@ function sweepAll(ctx) {
                     for (const x of plan.buy) { const t = row(x); t.buy++; t.cost += x.cost; t.need = x.need; }
                     for (const x of plan.places) { const t = row(x); t[x.act === 'level' ? 'level' : 'ext']++; t.cost += x.cost; t.need = x.need; }
                     if (types.size) {
-                        parts.push(table(['', 'Voertuig', 'Te bemannen', 'Te kopen', 'Met level', 'Uitbreiding', 'Kosten', 'Voor tekort'], [...types].map(([vt, t]) => `<tr><td><input type="checkbox" data-vt="${vt}" ${off.has(vt) ? '' : 'checked'} ${busy ? 'disabled' : ''}></td>
+                        parts.push(table(['', 'Voertuig', 'Te bemannen', 'Te kopen', 'Met level', 'Uitbreiding of vergroten', 'Kosten nu', 'Voor tekort'], [...types].map(([vt, t]) => `<tr><td><input type="checkbox" data-vt="${vt}" ${off.has(vt) ? '' : 'checked'} ${busy ? 'disabled' : ''}></td>
                             <td>${esc(VTN(vt))}</td><td class="mono">${t.crew || ''}</td><td class="mono"><b>${t.buy || ''}</b></td><td class="mono">${t.level || ''}</td><td class="mono">${t.ext || ''}</td><td class="mono">${t.cost ? nl(t.cost) : ''}</td><td>${esc(t.need)}</td></tr>`)));
                         if (c.short) parts.push(`<p class="mks-note">${c.short} aankopen vallen nu af: je hebt ${nl(credits)} credits en bewaart er ${nl(ctx.cfg.buffer)}.</p>`);
                     } else parts.push('<p class="mks-note">Geen passend vrij personeel gevonden voor een lege wagen of een tekort.</p>');
@@ -11720,8 +11753,10 @@ function sweepAll(ctx) {
                     const what = (x) => (!x.act ? '' : x.act === 'level' ? 'level' : x.act === 'ext' ? `alleen uitbreiding: ${x.extName}` : 'alleen station vergroten');
                     if (all.length) parts.push(ctx.fold('list', 'Per gebouw', table(['Gebouw', 'Voertuig', 'Personeel', 'Plek', 'Kosten nu'], all.slice(0, 400)
                         .map((x) => `<tr><td>${link(x.b, x.name)}</td><td>${esc(VTN(x.vt))}</td><td class="mono">${x.pids.length}</td><td>${esc(what(x))}</td><td class="mono">${x.car ? 'gratis' : nl(x.cost)}</td></tr>`)), { count: all.length }));
-                    if (plan.waiting.length) parts.push(ctx.fold('waiting', 'Uitbreiding in aanbouw', `<p class="mks-note">Is een uitbreiding klaar, klik dan op <b>Lijst bijwerken</b>: het voertuig staat dan bij Te kopen.</p>${table(['Gebouw', 'Voertuig'], plan.waiting
-                        .map((x) => `<tr><td>${link(x.b, x.name)}</td><td>${esc(VTN(x.vt))}</td></tr>`))}`, { count: plan.waiting.length }));
+                    const line = queue(), late = inbox().some((x) => Date.now() - x.at > 180000);
+                    if (late) parts.push('<p class="mks-note"><b>Zet Automatisch uitbreiden 2.0 aan</b>: er staan voertuigen in de wachtrij die hij moet afmaken.</p>');
+                    if (line.length + c.hand.length) parts.push(ctx.fold('waiting', 'Wachtrij: plek in aanbouw', table(['Gebouw', 'Voertuig', 'Stand'], [...line.map((x) => [x, x.wait || (x.hold ? 'station wordt vergroot' : 'wacht op Automatisch uitbreiden 2.0')]), ...c.hand.map((x) => [x, 'nog niet in de wachtrij: klik op Koop en bemant'])]
+                        .map(([x, how]) => `<tr><td>${link(x.b, x.name)}</td><td>${esc(VTN(x.vt))}</td><td>${esc(how)}</td></tr>`)), { count: line.length + c.hand.length }));
                     if (plan.later.length) parts.push(ctx.fold('later', 'Plek te duur of nu niet te koop', table(['Voertuig', 'Gebouwen', 'Goedkoopste', 'Nodig', 'Samen met voertuig'], plan.later
                         .map((x) => `<tr><td>${esc(VTN(x.vt))}</td><td class="mono">${x.count}</td><td>${link(x.b, x.name)}</td><td>${HOW[x.act]}${x.ext ? `: ${esc(x.ext)}` : ''}</td><td class="mono">${nl(x.cost)}</td></tr>`)), { count: plan.later.length }));
                     const names = {};
@@ -19198,7 +19233,7 @@ MKS.module({
                 return l && l.inst !== INSTANCE && Date.now() - l.at < 30000 ? l : null;
             } catch (e) { return null; }
         }
-        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261227125001' })); } catch (e) { /* ignore */ } };
+        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261227131041' })); } catch (e) { /* ignore */ } };
         const heartbeat = setInterval(() => { if (!lockHolder()) takeLock(); }, 10000);
         // Let go on reload or close, or the reloaded page waits 30 s for its own old lock
         // ("Draait al in een ander tabblad" with only one tab open).
@@ -19514,16 +19549,16 @@ MKS.module({
         }
 
         // Per building type (a small station is its own type): spots at the start, price, price per level and
-        // the extensions: [number, name, price, spots, vehicles it unlocks, types its spots are kept for, needs first].
+        // the extensions (their number is our own: the game numbers them differently, so match by name): [number, name, price, spots, vehicles it unlocks, types its spots are kept for, needs first].
         const BUILDING = {
             0: { lots: 1, cost: 100000, lv: [10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000], ext: [
                 [0,'Ambulance standplaats',100000,0,[16,30,52,63]],
-                [1,'Team Digitale Verkenning',100000,1,[129]],
-                [2,'Industriële Brandbestrijding',150000,1,[130,131,132,133]],
-                [3,'Incidentbestrijding Gevaarlijke Stoffen',200000,4,[134,135,136,137,138,139,140,141,142,143]],
-                [4,'Incidentbestrijding spoor',250000,5,[144,145,146,147,148,149,150,151,152]],
-                [5,'Rietkapbrandbestrijding',150000,1,[153,154]],
-                [6,'Veetakels',150000,1,[155,156]],
+                [1,'Team Digitale Verkenning',100000,1,[129],[[129]]],
+                [2,'Industriële Brandbestrijding',150000,1,[130,131,132,133],[[130,131,132,133]]],
+                [3,'Incidentbestrijding Gevaarlijke Stoffen',200000,4,[134,135,136,137,138,139,140,141,142,143],[[135,137,139,140,142,143],[135,137,139,140,142,143],[135,137,139,140,142,143],[135,137,139,140,142,143]]],
+                [4,'Incidentbestrijding spoor',250000,5,[144,145,146,147,148,149,150,151,152],[[144,145,146,147,148,150,151,152],[144,145,146,147,148,150,151,152],[144,145,146,147,148,150,151,152],[144,145,146,147,148,150,151,152],[144,145,146,147,148,150,151,152]]],
+                [5,'Rietkapbrandbestrijding',150000,1,[153,154],[[153,154]]],
+                [6,'Veetakels',150000,1,[155,156],[[155,156]]],
                 [7,'Haakarmbak parkeerplaats',100000,1,[26,27,29,32,45,51,61],[[27,29,32,45,51,61]]],
                 [8,'Haakarmbak parkeerplaats',100000,1,[26,27,29,32,45,51,61],[[27,29,32,45,51,61]]],
                 [9,'Haakarmbak parkeerplaats',100000,1,[26,27,29,32,45,51,61],[[27,29,32,45,51,61]]],
@@ -19537,15 +19572,15 @@ MKS.module({
                 [17,'Haakarmbak parkeerplaats',100000,1,[26,27,29,32,45,51,61],[[27,29,32,45,51,61]]],
                 [18,'Haakarmbak parkeerplaats',100000,1,[26,27,29,32,45,51,61],[[27,29,32,45,51,61]]],
                 [19,'Schuimblussing',150000,0,[68,69,70]],
-                [20,'Signalisatie',150000,0,[83]],
+                [20,'Signalisatie',150000,1,[83],[[83]]],
                 [21,'Natuurbrandbestrijding',100000,0,[86,87,88,89]],
                 [22,'Urban Search and Rescue',150000,0,[92,93,94,95,96,97]],
                 [23,'Specialisme Technische Hulpverlening',150000,0,[90,91]],
                 [24,'Grote brandweerkazerne',1000000,10,[]],
-                [25,'Grootschalige Geneeskundige Bijstand',200000,2,[100,101],0,[0]],
+                [25,'Grootschalige Geneeskundige Bijstand',200000,2,[100,101],[[100],[101]],[0]],
                 [26,'Verzorgingseenheid',150000,1,[120,121],[[120]]],
                 [27,'Arbeidshygiëne',150000,1,[122,123],[[122]]],
-                [-1,'Blusrobot',100000,0,[157]],
+                [-1,'Blusrobot',100000,1,[157],[[157]]],
             ] },
             2: { lots: 0, cost: 200000, lv: [], ext: [
                 [0,'Interne Geneeskunde',10000,0,[]],
@@ -19561,7 +19596,7 @@ MKS.module({
             ] },
             3: { lots: 1, cost: 200000, lv: [10000,50000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000,100000], ext: [
                 [0,'Grote ambulancepost',1000000,10,[]],
-                [1,'Grootschalige Geneeskundige Bijstand',200000,2,[100,101]],
+                [1,'Grootschalige Geneeskundige Bijstand',200000,2,[100,101],[[100],[101]]],
             ] },
             4: { lots: 0, cost: 500000, lv: [], ext: [
                 [0,'Extra klaslokaal',400000,0,[]],
@@ -19583,8 +19618,8 @@ MKS.module({
                 [11,'Grote gevangenis',200000,0,[]],
                 [12,'LE - Dienst Infrastructuur',100000,0,[98,99]],
                 [13,'Berger-K',150000,1,[108],[[108]]],
-                [14,'Berger-G',150000,0,[109],[[109]],[13]],
-                [15,'Team Explosieven Veiligheid',150000,0,[119],[[119]]],
+                [14,'Berger-G',150000,1,[109],[[109]],[13]],
+                [15,'Team Explosieven Veiligheid',150000,1,[119],[[119]]],
             ] },
             6: { lots: 1, cost: 800000, lv: [10000,50000,100000], ext: [] },
             7: { lots: 0, cost: 500000, lv: [], ext: [
@@ -19608,7 +19643,7 @@ MKS.module({
                 [6,'Mobiele Eenheid, Aanhoudingseenheid',100000,1,[64],[[64]]],
                 [7,'Mobiele Eenheid, 2e Sectie',100000,3,[40],[[40],[40],[40]]],
                 [8,'Bereden Brigade',100000,6,[73,74,75],[[75],[75],[75],[73,74],[73,74],[73,74]]],
-                [9,'Waterwerper Uitbreiding',100000,1,[84],[[84]]],
+                [9,'Waterwerper Uitbreiding',100000,2,[84],[[84],[84]]],
             ] },
             12: { lots: 0, cost: 100000, lv: [], ext: [
                 [0,'Gevangeniscel',25000,0,[]],
@@ -19636,17 +19671,17 @@ MKS.module({
                 [6,'Waterongevallenbestrijding',400000,0,[33,36,49,50]],
                 [8,'Vliegtuigbrandbestrijding',400000,0,[41,42,43,44]],
                 [13,'Schuimblussing',150000,0,[68,69,70]],
-                [14,'Signalisatie',150000,0,[83]],
+                [14,'Signalisatie',150000,1,[83],[[83]]],
                 [15,'Natuurbrandbestrijding',100000,0,[86,87,88,89]],
                 [16,'Urban Search and Rescue',150000,0,[92,93,94,95,96,97]],
                 [17,'Specialisme Technische Hulpverlening',150000,0,[90,91]],
-                [-1,'Blusrobot',100000,0,[157]],
+                [-1,'Blusrobot',100000,1,[157],[[157]]],
             ] },
             18: { lots: 1, cost: 50000, lv: [10000,50000,100000,100000], ext: [
                 [0,'Gevangeniscel',25000,0,[]],
                 [1,'Extra cel',25000,0,[]],
                 [2,'LE - Dienst Infrastructuur',100000,0,[98,99]],
-                [3,'Berger-K',150000,1,[108]],
+                [3,'Berger-K',150000,1,[108],[[108]]],
             ] },
             19: { lots: 1, cost: 500000, lv: [10000,25000,50000,75000,100000,100000,100000,100000,100000,150000,150000,150000,150000,150000,200000,200000,200000,200000,200000,200000], ext: [] },
             20: { lots: 0, cost: 500000, lv: [], ext: [
@@ -19854,8 +19889,16 @@ MKS.module({
         const TOW = { 27: [26], 29: [26], 32: [26], 45: [26], 51: [26], 61: [26], 67: [65, 66], 91: [90], 118: [117], 121: [120], 123: [122], 89: [88], 127: [126],
             134: [135], 136: [137], 138: [140, 139], 141: [143, 142], 154: [153], 156: [155], 69: [68, 130], 74: [75] };
         const NO_NEW = new Set([6, 9, 21, 23, 24]); // helicopters, hangar, tow trucks: no reliable real posts
+        // A small station can build the special extensions too (not GGB, more containers or its own upgrade).
+        for (const d of BUILDING[0].ext) {
+            if (/^(Haakarm|Grote|Grootschalige)/.test(d[1]) || BUILDING[17].ext.some((x) => x[1] === d[1])) continue;
+            BUILDING[17].ext.push([100 + d[0], ...d.slice(1)]);
+        }
         const canon = (s) => norm(s).replace(/incidentenbestr/g, 'incidentbestr').replace(/[^a-z0-9à-ÿ]/g, '');
         const sameExt = (def, name) => { const a = canon(def[1]), b = canon(name); return a === b || (b.length > a.length && b.startsWith(a)); };
+        // The extension by its name: first the exact one, then one with a longer text behind it.
+        const findExt = (list, name, nameOf) => list.find((x) => canon(nameOf(x)) === canon(name));
+        const offerOf = (exts, name) => findExt(exts, name, (e) => e.text) || exts.find((e) => canon(e.text).startsWith(canon(name)));
         const specOf = (b) => { const t = b.building_type; return b.small_building ? (t === 0 ? 17 : t === 5 ? 18 : t) : t; };
         const lotsOf = (def) => (def[5] ? { res: def[5], open: 0 } : { res: [], open: def[3] });
 
@@ -19868,33 +19911,43 @@ MKS.module({
                 if (e.available === false) s.busyBuilding = true;
                 if (!spec) continue;
                 const free = spec.ext.filter((d) => !s.own.has(d));
-                const def = (!s.small && Number.isInteger(e.type_id) && free.find((d) => d[0] === e.type_id)) || free.find((d) => canon(d[1]) === canon(e.caption || '')) || free.find((d) => sameExt(d, e.caption || ''));
-                if (def) s.own.set(def, e.available === false ? 'building' : 'on');
+                const def = findExt(free, e.caption || '', (d) => d[1]) || free.find((d) => sameExt(d, e.caption || ''));
+                if (def) s.own.set(def, e.available === false ? 'building' : e.enabled === false ? 'off' : 'on');
             }
             return park(s);
         }
+        // Trailers the game parks for free.
+        const NO_SPOT = new Set([69, 89, 91, 121, 123, 134, 136, 138, 141, 149]);
+        // Containers stand on a container spot, which the building's total leaves out.
+        const CONTAINERS = new Set([27, 29, 32, 45, 51, 61]);
+        // Never sold for an ordinary spot, only for the ones kept for them.
+        const KEPT_ONLY = new Set([...CONTAINERS, 100, 101]);
+        const inTotal = (vt) => !NO_SPOT.has(vt) && !CONTAINERS.has(vt);
         // Parking: spots kept for certain types are used by those first, the rest is open.
         function park(s) {
             if (!s.spec) { s.open = 0; s.kept = []; s.max = 0; return s; }
             let open = (s.spec.res ? 0 : s.spec.lots) + (s.spec.lv.length ? s.level : 0);
-            const kept = [...(s.spec.res || [])];
+            const kept = [...(s.spec.res || [])], idle = [];
             for (const [def, how] of s.own) {
-                if (how !== 'on') continue;
+                if (how === 'building') continue;
+                // Switched off by the player: its spots still count and hold cars, but nothing is bought for them.
                 const l = lotsOf(def);
                 open += l.open;
+                if (how === 'off') idle.push(...l.res);
                 kept.push(...l.res);
             }
-            s.max = open + kept.length; // by the tables; adj is what the page said on top
+            s.max = open + kept.filter((r) => !CONTAINERS.has(r[0])).length; // by the tables; adj is what the page said on top
             open += s.adj - s.extra;
             for (const vt of s.cars) {
+                if (NO_SPOT.has(vt)) continue;
                 const i = kept.findIndex((r) => r.includes(vt));
-                if (i >= 0) kept.splice(i, 1); else open--;
+                if (i >= 0) kept.splice(i, 1); else if (!CONTAINERS.has(vt)) open--;
             }
             s.open = open;
-            s.kept = kept;
+            s.kept = kept.filter((r) => !idle.includes(r));
             return s;
         }
-        const fits = (s, vt) => s.open > 0 || s.kept.some((r) => r.includes(vt));
+        const fits = (s, vt) => NO_SPOT.has(vt) || (s.open > 0 && !KEPT_ONLY.has(vt)) || s.kept.some((r) => r.includes(vt));
         const staffLeft = (s) => s.staff - s.cars.reduce((n, vt) => n + crewOf(vt), 0);
         const needsFull = (s, vt) => s.small && !s.spec.ext.some((d) => d[4].includes(vt)) && BUILDING[s.type === 17 ? 0 : 5].ext.some((d) => d[4].includes(vt));
         // What a building needs before this vehicle can stand there: the next step only.
@@ -19912,12 +19965,12 @@ MKS.module({
             for (const d of missing) {
                 const before = (d[6] || []).map((i) => s.spec.ext.find((x) => x[0] === i)).filter((x) => x && s.own.get(x) !== 'on');
                 if (before.some((x) => s.own.get(x) === 'building')) return { act: 'wait', cost: d[2] + v[1] };
-                if (before.some((x) => refused(x))) continue;
-                const room = s.open > 0 || lotsOf(d).open > 0 || lotsOf(d).res.some((r) => r.includes(vt));
+                if (before.some((x) => refused(x) || s.own.has(x))) continue; // or switched off
+                const room = (s.open > 0 && !KEPT_ONLY.has(vt)) || lotsOf(d).open > 0 || lotsOf(d).res.some((r) => r.includes(vt));
                 if (!room && level == null) continue;
                 return { act: 'ext', def: before[0] || d, cost: d[2] + before.reduce((n, x) => n + x[2], 0) + (room ? 0 : level) + v[1] };
             }
-            if (open && level != null && !refused('level')) return { act: 'level', cost: level + v[1] };
+            if (open && level != null && !KEPT_ONLY.has(vt) && !refused('level')) return { act: 'level', cost: level + v[1] };
             return { act: 'full' };
         }
 
@@ -20131,6 +20184,7 @@ MKS.module({
             let fresh = []; // vehicles bought that the vehicle list does not show yet
             let skipped = [], rank = [], picksLeft = 0, lastRound = null, home = [52.1, 5.3];
             const tiles = {};
+            let bare = new Map(); // vehicles nobody is assigned to: id -> { b, vt }
             let newest = new Map(), roomsAt = 0, teamAt = 0; // newest: the last vehicle of a type per building
             const now = () => Date.now();
             class Halt extends Error {}
@@ -20204,6 +20258,7 @@ MKS.module({
                 const put = (id, vt) => { if (!cars.has(id)) cars.set(id, []); cars.get(id).push(vt); };
                 for (const x of v) put(x.building_id, x.vehicle_type);
                 for (const x of fresh) put(x.b, x.vt);
+                bare = new Map(v.filter((x) => !x.assigned_personnel_count).map((x) => [String(x.id), { b: x.building_id, vt: x.vehicle_type }]));
                 newest = new Map();
                 for (const x of [...v.map((x) => ({ id: String(x.id), b: x.building_id, vt: x.vehicle_type })), ...fresh]) {
                     const k = `${x.b}:${x.vt}`;
@@ -20222,7 +20277,7 @@ MKS.module({
             async function look(s) {
                 const p = scanBuilding(await page(`/buildings/${s.id}`));
                 if (p.max != null) {
-                    s.extra = Math.max(0, p.used - s.cars.length);
+                    s.extra = Math.max(0, p.used - s.cars.filter(inTotal).length);
                     const d = p.max - s.max;
                     if (d !== s.adj) { s.adj = d; if (d) adj[s.id] = d; else delete adj[s.id]; adjDirty = true; }
                     park(s);
@@ -20234,7 +20289,7 @@ MKS.module({
             /* --- purchases: one building, one thing, checked on the building's own page --- */
             async function buyExt(s, def, why) {
                 const p = await look(s);
-                const offer = p.exts.find((e) => (!s.small && e.id === def[0]) || canon(e.text).startsWith(canon(def[1])));
+                const offer = offerOf(p.exts, def[1]);
                 if (!offer || !offer.cost) { refuse(s.id, whatOf(def), 72); return false; }
                 if (!pay(offer.cost)) return null;
                 const r = await post(offer.href);
@@ -20283,7 +20338,7 @@ MKS.module({
             // Returns the new vehicle's id, false when it cannot be had here, null when it has to wait.
             async function buyCar(s, vt, why) {
                 const [p, market] = await Promise.all([look(s), page(`/buildings/${s.id}/vehicles/new`)]);
-                if (p.max != null && p.used >= p.max) return 'again'; // full after all: the plan now knows
+                if (p.max != null && p.used >= p.max && inTotal(vt)) return 'again'; // full after all: the plan now knows
                 const btn = scanMarket(market).find((x) => x.vt === vt);
                 const cost = VT[vt][1];
                 if (!btn || btn.off) {
@@ -20325,10 +20380,26 @@ MKS.module({
             async function advance(p) {
                 const s = byId.get(p.b), v = VT[p.vt];
                 if (!s || !v || s.off) return drop(p, 'gebouw niet gevonden');
+                // Queued on a small station that is being made a full one: 24 hours, then on from there.
+                if (p.hold) {
+                    if (now() < p.hold || s.small) {
+                        if (now() > p.hold + 2 * DAY) return drop(p, 'station vergroten duurt te lang');
+                        p.wait = 'station wordt vergroot';
+                        return;
+                    }
+                    delete p.hold;
+                    for (const x of ['level', p.vt]) delete st.refused[`${s.id}:${x}`]; // was about the small one
+                }
                 const need = crewOf(p.vt), key = v[4] && need ? keyOf(v[4]) : null;
                 const why = p.need === 'Lege plek' ? 'lege plek' : `voor ${p.need}`;
                 const wanted = p.wants;
                 delete p.wants;
+                // The vehicle is there, only its crew has to be trained.
+                if (p.own && !p.car) {
+                    if (!bare.has(p.own)) return drop(p);
+                    if (!(await crew(p, s, key, need, wanted))) return;
+                    p.car = p.own;
+                }
                 // The order went out but the answer never came (reload, lost line): it is there after all.
                 const had = s.cars.filter((vt) => vt === p.vt).length;
                 if (!p.car && p.had != null && had > p.had) {
@@ -20746,6 +20817,18 @@ MKS.module({
                 skipped.push(...plan.skipped);
                 const add = (x) => st.projects.push({ b: x.b, name: x.name, vt: x.vt, need: x.need, value: x.value, cost: x.cost, at: now() });
                 plan.picks.forEach(add);
+                // A new building brings a vehicle of its own (headquarters: an OvD-P), and nobody
+                // there can drive it. For what missions wait for: train and assign a crew.
+                if (cfg.doVehicles) {
+                    let left = 10 - st.projects.filter((p) => p.own).length;
+                    for (const [id, x] of bare) {
+                        if (left <= 0) break;
+                        const s = byId.get(x.b), t = VT[x.vt], w = t && t[4] && t[5] === 'all' && t[2] > 0 && !NEVER_BUY.has(x.vt) && wishes.find((y) => y.vts.includes(x.vt));
+                        if (!w || !s || !s.spec || s.off || s.staff < crewOf(x.vt) || (st.refused[`${x.b}:${x.vt}`] || 0) > now() || st.projects.some((p) => p.b === x.b)) continue;
+                        st.projects.push({ b: x.b, name: s.name, vt: x.vt, need: w.name, value: w.credits, cost: 0, at: now(), own: id });
+                        left--;
+                    }
+                }
                 if (cfg.fillSpots && cfg.doVehicles) {
                     const kinds = new Set([cfg.fillFire && 8, cfg.fillAmb && 16, cfg.fillPol && 22].filter(Boolean));
                     planFill({ sites: usable, busy: new Set(st.projects.map((p) => p.b)), refused: isRefused, kinds, max: 25 }).forEach(add);
@@ -20778,7 +20861,7 @@ MKS.module({
                 await guarded('groei', grow);
                 await guarded('werving', hire);
                 await guarded('meldkamers', centres);
-                if (adjDirty) { adjDirty = false; io.store.set('adj', adj); }
+                if (adjDirty) { adjDirty = false; io.store.set('adj2', adj); }
                 const did = st.total.spent !== before || st.total.classes !== classesBefore;
                 lastRound = { at: now(), ms: now() - t0, spent: st.total.spent - before };
                 view.now = '';
@@ -20797,9 +20880,24 @@ MKS.module({
                     projects: st.projects.map((p) => ({ name: p.name, what: VT[p.vt][0], need: p.need, wait: p.wait || 'aan de beurt', at: p.at })),
                     rank: rank.slice(0, 40), skipped: [...new Set(skipped)].slice(0, 80), unlocks: view.unlocks || [], log: st.log.slice(0, 120) });
             }
+            // Projects another module started (a place being built, the crew already there).
+            // One project per building; the page is told which ones are in, and forgets those.
+            function take(list) {
+                const got = [];
+                for (const x of list) {
+                    if (!VT[x.vt] || st.projects.some((p) => p.q === x.q)) { got.push(x.q); continue; }
+                    if (st.projects.some((p) => p.b === x.b)) continue; // after the one that is there
+                    st.projects.push({ q: x.q, b: x.b, name: x.name, vt: x.vt, need: x.need, value: x.value, cost: VT[x.vt][1], people: x.people, at: now(), ...(x.hold ? { hold: x.hold } : {}) });
+                    if (x.hold) st.upgrading[x.b] = now();
+                    got.push(x.q);
+                }
+                if (!got.length) return;
+                save();
+                io.emit('queued', got);
+            }
             return {
                 async run() {
-                    try { adj = (await io.store.get('adj')) || {}; land = (await io.store.get('land')) || {}; } catch (e) { /* rebuilt by itself */ }
+                    try { adj = (await io.store.get('adj2')) || {}; land = (await io.store.get('land')) || {}; } catch (e) { /* rebuilt by itself */ }
                     while (running) {
                         let did = false;
                         try { did = await round(); } catch (e) { if (!(e instanceof Halt)) io.emit('warn', e.message); }
@@ -20815,6 +20913,8 @@ MKS.module({
                     if (d.cfg) cfg = d.cfg;
                     needs = parse(d.needs, needs);
                     drives = parse(d.drives, drives);
+                    const inbox = parse(d.inbox, []);
+                    if (inbox.length) take(inbox);
                 },
                 where(list) { for (const [id, c] of list) land[id] = c; io.store.set('land', land); },
                 wake() { if (wake) wake(); },
@@ -20853,7 +20953,7 @@ MKS.module({
         }
 
         return { VT, BUILDING, EDU, vehiclesFor, scanBuilding, scanLevel, scanMarket, scanForm, scanPeople, scanCrew, scanAlerts, formBody, text, amount,
-            km, canon, site, park, route, fits, staffLeft, crewOf, weekly, readWishes, planNeeds, planFill, buildPrice, freePosts, compactTypes, planUnlocks, createRunner, workerMain, ioFor };
+            km, canon, offerOf, site, park, route, fits, staffLeft, crewOf, weekly, readWishes, planNeeds, planFill, buildPrice, freePosts, compactTypes, planUnlocks, createRunner, workerMain, ioFor };
     };
 
     MKS.module({
@@ -20921,6 +21021,8 @@ MKS.module({
             const W = ctx.W;
             const STATE_KEY = 'mks.autoExpand2.state.v1', OFF_KEY = 'mks.autoExpand2.stoppedByUser';
             const NEEDS_KEY = 'mks.autoDispatch.needs.v1', FAR_KEY = 'mks.autoDispatch.longDrives.v1';
+            // Projects from Specialisten zonder voertuig: [{ q, b, name, vt, need, value, people, hold }]
+            const INBOX_KEY = 'mks.autoExpand2.inbox.v1';
             // The old version's lock: it does not start while this one holds it, and the other way round.
             const LOCK_KEY = 'mks-auto-expand.lock', LOCK_STALE = 30000;
             const INSTANCE = `v2-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -20989,10 +21091,11 @@ MKS.module({
                 state: (json) => GM_setValue(STATE_KEY, json),
                 view(v) { view = v; publish(); status(); },
                 warn: (t) => ctx.warn(t),
+                queued(ids) { try { GM_setValue(INBOX_KEY, JSON.stringify(JSON.parse(GM_getValue(INBOX_KEY, '[]')).filter((x) => !ids.includes(x.q)))); } catch (e) { /* offered again */ } },
                 halt: (why) => pause(why),
                 where: (list) => { if (link) link.send('where', list.map(([id, lat, lon]) => [id, ctx.countryAt(lat, lon)])); },
             };
-            const feed = () => ({ cfg: { ...ctx.cfg }, needs: GM_getValue(NEEDS_KEY, ''), drives: GM_getValue(FAR_KEY, '') });
+            const feed = () => ({ cfg: { ...ctx.cfg }, needs: GM_getValue(NEEDS_KEY, ''), drives: GM_getValue(FAR_KEY, ''), inbox: GM_getValue(INBOX_KEY, '') });
             function publish() {
                 W.mksAutoExpand = { version: 2, where, running, next: view && view.saving, skipped: view && view.skipped, ranking: view && view.rank, unlocks: view && view.unlocks, lastRound: view && view.lastRound, credits: view && view.credits };
             }
@@ -21010,7 +21113,7 @@ MKS.module({
                 ctx.status(t || (running ? `Actief: ${text}${view && view.doing ? ` · ${view.doing}` : ''}` : `Uit. ${text}.`), { tone: tone || (running ? 'ok' : 'idle'), dock: running });
                 ctx.refresh();
             }
-            const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), version: '1.7.0.20261227125001' })); } catch (e) { /* ignore */ } };
+            const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), version: '1.7.0.20261227131041' })); } catch (e) { /* ignore */ } };
             const releaseLock = () => { try { if ((JSON.parse(localStorage.getItem(LOCK_KEY)) || {}).inst === INSTANCE) localStorage.removeItem(LOCK_KEY); } catch (e) { /* ignore */ } };
             async function start() {
                 clearTimeout(restartTimer);
@@ -21400,7 +21503,7 @@ MKS.module({
             const strip = (o) => { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return null; } };
             return {
                 at: new Date().toISOString(),
-                version: '1.7.0.20261227125001',
+                version: '1.7.0.20261227131041',
                 page: location.pathname,
                 income: incomeSummary(),
                 dispatch: {

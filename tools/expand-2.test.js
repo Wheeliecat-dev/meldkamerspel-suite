@@ -148,9 +148,24 @@ const tests = {
         const r = E.route(s, 40);
         assert.deepStrictEqual([r.act, r.def[1]], ['ext', 'Mobiele Eenheid, 2e Sectie']);
     },
-    'small station: an extension of the full one asks for an upgrade'() {
+    'the numbers the game gives extensions are not ours: names decide'() {
+        const ext = (type_id, caption, x = {}) => ({ type_id, caption, available: true, enabled: true, ...x });
+        const hq = E.site({ id: 1, building_type: 11, latitude: 52, longitude: 5, personal_count: 50, extensions: [ext(0, '2e OvD-P'), ext(4, 'Arrestantenvervoer'), ext(7, 'Bereden Brigade', { enabled: false }), ext(9, 'Drone Team Politie')] }, [35, 35, 58, 73]);
+        assert.deepStrictEqual([hq.max, E.route(hq, 54).act, E.route(hq, 54).def[1], E.route(hq, 58).act, E.fits(hq, 75)], [11, 'ext', 'Arrestatieteam', 'buy', false], 'switched off: counts, but nothing is bought for it');
+        const exts = [{ id: 26, text: 'Rietkapbrandbestrijding Voertuigen: DB-RI' }, { id: 6, text: 'Mobiele Eenheid, 2e Sectie' }, { id: 20, text: 'Verzorgingseenheid Voertuigen: DB-VZ' }];
+        assert.strictEqual(E.offerOf(exts, 'Verzorgingseenheid').id, 20);
+        assert.strictEqual(E.offerOf(exts, 'Mobiele Eenheid, Sectie'), undefined);
+    },
+    'spots: GGB, trailers and containers as the game counts them'() {
+        const post = E.site({ id: 1, building_type: 3, level: 6, latitude: 52, longitude: 5, personal_count: 50, extensions: [{ caption: 'Grootschalige Geneeskundige Bijstand', available: true }] }, [16, 16, 16, 16, 16, 16, 38, 101]);
+        assert.deepStrictEqual([post.max, E.fits(post, 38), E.fits(post, 101), E.fits(post, 100)], [9, false, false, true]);
+        const fire = E.site({ id: 1, building_type: 0, level: 0, latitude: 52, longitude: 5, personal_count: 50, extensions: [{ caption: 'Schuimblussing', available: true }, { caption: 'Haakarmbak parkeerplaats', available: true }] }, [69, 27]);
+        assert.deepStrictEqual([fire.max, fire.open, E.fits(fire, 29), E.fits(fire, 69)], [1, 1, false, true]);
+    },
+    'small station: it can build the special extensions itself'() {
         const s = E.site({ id: 1, building_type: 0, small_building: true, latitude: 52, longitude: 5, personal_count: 50 }, []);
-        assert.strictEqual(E.route(s, 129).act, 'upgrade');
+        assert.strictEqual(E.route(s, 100).act, 'no', 'GGB is for full stations');
+        assert.strictEqual(E.route(s, 129).def[1], 'Team Digitale Verkenning');
         assert.strictEqual(E.route(s, 83).act, 'ext');
     },
     async 'plain shortage: level and vehicle in one round, crew counted'() {
