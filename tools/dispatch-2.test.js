@@ -106,6 +106,16 @@ const tests = {
         assert.deepStrictEqual([r.cells.map((c) => c.id), r.cars, r.waiting], [[1, 2], [{ id: '13023113', max: 1, href: '/vehicles/13023113/gefangener/-1' }], 1]);
         assert.deepStrictEqual(E.cellData('nothing here'), { cells: [], cars: [], waiting: Infinity });
     },
+    'a waiting mission counts once per shortage, also with hundreds waiting'() {
+        const needs = { types: {}, other: {} };
+        for (let pass = 0; pass < 5; pass++) for (let i = 0; i < 400; i++) E.countNeed(needs, 'short', 'X', 1, { id: String(i), name: 'm', credits: 10, pos: [i, 5] }, pass);
+        assert.deepStrictEqual([needs.types.X.missions, needs.types.X.short, needs.types.X.credits, needs.types.X.pos.length], [400, 400, 4000, 200]);
+        const old = { types: { Y: { missions: 5000, short: 4000, far: 1000, units: 5000, ids: Array(100).fill('1'), credits: 9e9, pos: [[1, 2, 10, 50], [3, 4, 11, 60], [1, 2, 12, 50]] } }, other: {} };
+        assert.strictEqual(E.repairNeeds(old), true);
+        const y = old.types.Y;
+        assert.deepStrictEqual([y.missions, y.short, y.far, y.credits, y.pos.map((p) => p[2])], [100, 80, 20, 110, [11, 12]]);
+        assert.strictEqual(E.repairNeeds(old), false);
+    },
     'every requirement in the game data is known'() {
         const file = path.join(__dirname, '../research/missions.json');
         if (!fs.existsSync(file)) return;

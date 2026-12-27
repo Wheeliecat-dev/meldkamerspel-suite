@@ -645,7 +645,44 @@ MKS.module({
             return { cells, cars, waiting };
         }
 
-        return { cellData, MAP, VT_NAMES, AIR, CARE_TYPES, AMOUNT, KNOWN_CAPS, capsOf, can, learn, km, caption, compactMission, fullNeed, missingNeed, subtractDriving, plan, patientNeeds, keyForName, TOW };
+        /* One mission counts once per shortage. The list used to remember 100 missions; with
+           more than that waiting, every pass counted them all again. */
+        const NEED_IDS = 1500;
+        function countNeed(needs, kind, name, units, m, now) {
+            const bucket = kind === 'other' ? needs.other : needs.types;
+            const t = bucket[name] || (bucket[name] = { missions: 0, short: 0, far: 0, units: 0, ids: [], last: 0, example: '' });
+            if (t.ids.includes(m.id)) return false;
+            t.ids.push(m.id);
+            if (t.ids.length > NEED_IDS) t.ids.splice(0, t.ids.length - NEED_IDS);
+            t.missions++;
+            if (kind !== 'other') t[kind]++;
+            t.units += units || 0;
+            t.last = now;
+            t.example = m.name;
+            t.credits = (t.credits || 0) + (m.credits || 0);
+            if (m.pos) t.pos = [...(t.pos || []), [...m.pos, now, m.credits || 0]].slice(-200);
+            return true;
+        }
+        // Once: takes the double counts out of a list saved before that was fixed.
+        function repairNeeds(needs) {
+            if (needs.once) return false;
+            needs.once = 1;
+            // Only team events asked for these, from before events were left out of the list.
+            for (const k of ['brush_truck', 'wildfire_equipment', 'FBO-Heli']) delete needs.types[k];
+            for (const t of [...Object.values(needs.types), ...Object.values(needs.other)]) {
+                const places = new Map();
+                for (const p of t.pos || []) places.set(`${p[0]}|${p[1]}|${p[3]}`, p); // the newest stays
+                if (t.pos) t.pos = [...places.values()].sort((a, b) => a[2] - b[2]);
+                if (t.missions <= 1000 || (t.ids || []).length < 100) continue;
+                const r = 100 / t.missions;
+                for (const k of ['short', 'far', 'units']) t[k] = Math.round((t[k] || 0) * r);
+                t.missions = 100;
+                t.credits = (t.pos || []).reduce((n, p) => n + (p[3] || 0), 0);
+            }
+            return true;
+        }
+
+        return { cellData, countNeed, repairNeeds, MAP, VT_NAMES, AIR, CARE_TYPES, AMOUNT, KNOWN_CAPS, capsOf, can, learn, km, caption, compactMission, fullNeed, missingNeed, subtractDriving, plan, patientNeeds, keyForName, TOW };
     })(),
 
     run(ctx) {
@@ -1176,7 +1213,7 @@ MKS.module({
          * from it, the coverage map and the log upload read it.
          * ------------------------------------------------------------------ */
         const NEEDS_KEY = 'mks.autoDispatch.needs.v1', EVENTS_KEY = 'mks.autoDispatch.events.v1', FAR_KEY = 'mks.autoDispatch.longDrives.v1', SEEN_KEY = 'mks.autoDispatch.seen.v1';
-        const readNeeds = () => { const n = store.get(NEEDS_KEY, null) || {}; return { since: n.since || Date.now(), types: n.types || {}, other: n.other || {} }; };
+        const readNeeds = () => { const n = store.get(NEEDS_KEY, null) || {}; return { since: n.since || Date.now(), types: n.types || {}, other: n.other || {}, once: n.once }; };
         let needs = readNeeds(), needsDirty = false;
         let events = store.get(EVENTS_KEY, []), eventsDirty = false;
         function recordEvent(e) {
@@ -1185,21 +1222,7 @@ MKS.module({
             eventsDirty = true;
         }
         function addNeed(kind, name, units, m) {
-            const bucket = kind === 'other' ? needs.other : needs.types;
-            const t = bucket[name] || (bucket[name] = { missions: 0, short: 0, far: 0, units: 0, ids: [], last: 0, example: '' });
-            if (t.ids.includes(m.id)) return;
-            t.ids.push(m.id);
-            if (t.ids.length > 100) t.ids.shift();
-            t.missions++;
-            if (kind !== 'other') t[kind]++;
-            t.units += units || 0;
-            t.last = Date.now();
-            t.example = m.name;
-            t.credits = (t.credits || 0) + (m.credits || 0);
-            if (m.pos) {
-                t.pos = [...(t.pos || []), [...m.pos, Date.now(), m.credits || 0]].slice(-200);
-            }
-            needsDirty = true;
+            if (E.countNeed(needs, kind, name, units, m, Date.now())) needsDirty = true;
         }
         function recordLongDrives(m, picks) {
             const far = picks.filter((p) => p.d > 15);
@@ -1346,6 +1369,7 @@ MKS.module({
             errors = 0;
             fleetAt = 0;
             needs = readNeeds();
+            if (E.repairNeeds(needs)) needsDirty = true;
             events = store.get(EVENTS_KEY, []);
             publish();
             takeLock();
