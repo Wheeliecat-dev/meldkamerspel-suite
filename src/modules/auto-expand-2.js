@@ -1006,6 +1006,16 @@
             async function advance(p) {
                 const s = byId.get(p.b), v = VT[p.vt];
                 if (!s || !v || s.off) return drop(p, 'gebouw niet gevonden');
+                // Queued on a small station that is being made a full one: 24 hours, then on from there.
+                if (p.hold) {
+                    if (now() < p.hold || s.small) {
+                        if (now() > p.hold + 2 * DAY) return drop(p, 'station vergroten duurt te lang');
+                        p.wait = 'station wordt vergroot';
+                        return;
+                    }
+                    delete p.hold;
+                    for (const x of ['level', p.vt]) delete st.refused[`${s.id}:${x}`]; // was about the small one
+                }
                 const need = crewOf(p.vt), key = v[4] && need ? keyOf(v[4]) : null;
                 const why = p.need === 'Lege plek' ? 'lege plek' : `voor ${p.need}`;
                 const wanted = p.wants;
@@ -1478,6 +1488,21 @@
                     projects: st.projects.map((p) => ({ name: p.name, what: VT[p.vt][0], need: p.need, wait: p.wait || 'aan de beurt', at: p.at })),
                     rank: rank.slice(0, 40), skipped: [...new Set(skipped)].slice(0, 80), unlocks: view.unlocks || [], log: st.log.slice(0, 120) });
             }
+            // Projects another module started (a place being built, the crew already there).
+            // One project per building; the page is told which ones are in, and forgets those.
+            function take(list) {
+                const got = [];
+                for (const x of list) {
+                    if (!VT[x.vt] || st.projects.some((p) => p.q === x.q)) { got.push(x.q); continue; }
+                    if (st.projects.some((p) => p.b === x.b)) continue; // after the one that is there
+                    st.projects.push({ q: x.q, b: x.b, name: x.name, vt: x.vt, need: x.need, value: x.value, cost: VT[x.vt][1], people: x.people, at: now(), ...(x.hold ? { hold: x.hold } : {}) });
+                    if (x.hold) st.upgrading[x.b] = now();
+                    got.push(x.q);
+                }
+                if (!got.length) return;
+                save();
+                io.emit('queued', got);
+            }
             return {
                 async run() {
                     try { adj = (await io.store.get('adj')) || {}; land = (await io.store.get('land')) || {}; } catch (e) { /* rebuilt by itself */ }
@@ -1496,6 +1521,8 @@
                     if (d.cfg) cfg = d.cfg;
                     needs = parse(d.needs, needs);
                     drives = parse(d.drives, drives);
+                    const inbox = parse(d.inbox, []);
+                    if (inbox.length) take(inbox);
                 },
                 where(list) { for (const [id, c] of list) land[id] = c; io.store.set('land', land); },
                 wake() { if (wake) wake(); },
@@ -1602,6 +1629,8 @@
             const W = ctx.W;
             const STATE_KEY = 'mks.autoExpand2.state.v1', OFF_KEY = 'mks.autoExpand2.stoppedByUser';
             const NEEDS_KEY = 'mks.autoDispatch.needs.v1', FAR_KEY = 'mks.autoDispatch.longDrives.v1';
+            // Projects from Specialisten zonder voertuig: [{ q, b, name, vt, need, value, people, hold }]
+            const INBOX_KEY = 'mks.autoExpand2.inbox.v1';
             // The old version's lock: it does not start while this one holds it, and the other way round.
             const LOCK_KEY = 'mks-auto-expand.lock', LOCK_STALE = 30000;
             const INSTANCE = `v2-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -1670,10 +1699,11 @@
                 state: (json) => GM_setValue(STATE_KEY, json),
                 view(v) { view = v; publish(); status(); },
                 warn: (t) => ctx.warn(t),
+                queued(ids) { try { GM_setValue(INBOX_KEY, JSON.stringify(JSON.parse(GM_getValue(INBOX_KEY, '[]')).filter((x) => !ids.includes(x.q)))); } catch (e) { /* offered again */ } },
                 halt: (why) => pause(why),
                 where: (list) => { if (link) link.send('where', list.map(([id, lat, lon]) => [id, ctx.countryAt(lat, lon)])); },
             };
-            const feed = () => ({ cfg: { ...ctx.cfg }, needs: GM_getValue(NEEDS_KEY, ''), drives: GM_getValue(FAR_KEY, '') });
+            const feed = () => ({ cfg: { ...ctx.cfg }, needs: GM_getValue(NEEDS_KEY, ''), drives: GM_getValue(FAR_KEY, ''), inbox: GM_getValue(INBOX_KEY, '') });
             function publish() {
                 W.mksAutoExpand = { version: 2, where, running, next: view && view.saving, skipped: view && view.skipped, ranking: view && view.rank, unlocks: view && view.unlocks, lastRound: view && view.lastRound, credits: view && view.credits };
             }

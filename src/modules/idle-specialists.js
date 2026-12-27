@@ -32,7 +32,7 @@
         return out;
     }
 
-    function makePlan({ E, buildings, vehicles, people, wishes = [], reserved = new Set(), taken = new Set(), eduKeys = {}, maxPerType = 25, maxPlace = 0, refused = () => false }) {
+    function makePlan({ E, buildings, vehicles, people, wishes = [], reserved = new Set(), taken = new Set(), eduKeys = {}, maxPerType = 25, maxPlace = 0, maxUpgrade = 0, queued = [], refused = () => false }) {
         const carsAt = new Map();
         for (const v of vehicles) { if (!carsAt.has(v.building_id)) carsAt.set(v.building_id, []); carsAt.get(v.building_id).push(v.vehicle_type); }
         const sites = buildings.filter((b) => b.enabled !== false).map((b) => E.site(b, carsAt.get(b.id) || []));
@@ -73,18 +73,26 @@
         }).filter((x) => x.vts.length);
         const worth = (x) => x.w.credits / (1 + x.k);
         const buy = [], places = [], waiting = [];
-        const step = (s, vt) => E.route(s, vt, (d) => refused(s.id, Array.isArray(d) ? d[0] : d));
+        function step(s, vt) {
+            const no = (d) => refused(s.id, Array.isArray(d) ? d[0] : d), go = E.route(s, vt, no);
+            // A small station at its last level: made a full one, it has levels again.
+            if (go.act !== 'full' || !s.small || s.spec.lv[s.level] != null || no('upgrade')) return go;
+            const level = E.BUILDING[s.type === 17 ? 0 : 5].lv[s.level];
+            return level == null ? go : { act: 'upgrade', cost: 700000 + level + E.VT[vt][1] };
+        }
         function placed(x, s) {
             for (const [o, d] of x.near) x.near.set(o, Math.min(d, E.km(o.pos, s.pos)));
             x.k++;
             x.room--;
         }
+        // What the builder finishes for this module counts as there.
+        for (const q of queued) { const x = list.find((y) => y.w.name === q.need), s = byId.get(q.b); if (x && s) placed(x, s); }
         // Extensions being built for people who are ready: those vehicles are on their way.
         for (const x of list) for (const vt of x.vts) for (const s of x.near.keys()) {
             if (x.room <= 0 || step(s, vt).act !== 'wait') continue;
             const pids = take(s.id, trainingKey(E, vt, eduKeys), crewNeed(E, vt));
             if (!pids) continue;
-            waiting.push({ b: s.id, name: s.name, vt, need: x.w.name, pids });
+            waiting.push({ b: s.id, name: s.name, vt, need: x.w.name, value: worth(x), pids });
             placed(x, s);
         }
         function pass(allowed, onPick) {
@@ -105,7 +113,7 @@
                 });
                 if (!top) { live.shift(); continue; }
                 const { s, vt, key, n, go } = top;
-                onPick({ b: s.id, name: s.name, vt, key, pids: take(s.id, key, n), need: x.w.name, gap: Math.round(top.gap) }, s, go);
+                onPick({ b: s.id, name: s.name, vt, key, pids: take(s.id, key, n), need: x.w.name, value: worth(x), gap: Math.round(top.gap) }, s, go);
                 placed(x, s);
                 if (x.room <= 0) live.shift();
             }
@@ -117,9 +125,10 @@
         });
         // Then the places themselves. A level is there at once, so its vehicle comes along.
         // An extension or a bigger station takes days: only that is paid now, and the
-        // vehicle shows up in this list once it is ready. One building project at a time.
+        // vehicle is left to the builder. One building project at a time.
         const upgrading = new Set();
-        pass((s, vt, go) => !upgrading.has(s) && go.cost - E.VT[vt][1] <= maxPlace && (go.act === 'level' || (['ext', 'upgrade'].includes(go.act) && !s.busyBuilding)), (pick, s, go) => {
+        pass((s, vt, go) => maxPlace > 0 && !upgrading.has(s) && (go.act === 'upgrade' ? upgrading.size < maxUpgrade && !s.busyBuilding
+            : go.cost - E.VT[vt][1] <= maxPlace && (go.act === 'level' || (go.act === 'ext' && !s.busyBuilding))), (pick, s, go) => {
             const car = E.VT[pick.vt][1];
             if (go.act === 'level') {
                 places.push({ ...pick, act: 'level', place: go.cost - car, cost: go.cost });
@@ -173,7 +182,9 @@
         settings: [
             { key: 'buffer', label: 'Credits bewaren', type: 'number', default: 100000, min: 0, max: 1000000000, step: 50000, unit: 'cr', help: 'Dit bedrag blijft altijd staan.' },
             { key: 'maxPlace', label: 'Hoogste prijs voor een plek', type: 'number', default: 250000, min: 0, max: 2000000, step: 50000, unit: 'cr',
-                help: 'Zoveel mag een level of uitbreiding voor één voertuig kosten, boven op het voertuig zelf. 0 = nooit plekken bijkopen. Een klein station vergroten kan vanaf 850.000.' },
+                help: 'Zoveel mag een level of uitbreiding voor één voertuig kosten, boven op het voertuig zelf. 0 = nooit plekken bijkopen.' },
+            { key: 'maxUpgrade', label: 'Kleine stations vergroten, hoogstens', type: 'number', default: 3, min: 0, max: 50, step: 1, unit: 'per keer',
+                help: 'Een vol klein station krijgt pas weer plek als het een groot station wordt: ongeveer 640.000 credits en 24 uur, daarna nog een level en het voertuig. 0 = nooit. Valt niet onder de hoogste prijs hierboven.' },
             { key: 'maxPerType', label: 'Hoogstens per tekort', type: 'number', default: 25, min: 1, max: 200, step: 1,
                 help: 'Nooit meer voertuigen dan dit per tekort in één lijst. Bij een klein tekort minder.' },
             { advanced: true, key: 'lanes', label: 'Gelijktijdige verzoeken bij de scan', type: 'number', default: 3, min: 1, max: 4, step: 1 },
@@ -262,7 +273,8 @@
             // building could each take the other's new vehicle for their own.
             function builderBusy() {
                 const open = (read('mks.autoExpand2.state.v1', {}) || {}).projects || [];
-                return { reserved: new Set(open.flatMap((p) => p.people || []).map(String)), taken: new Set(open.map((p) => Number(p.b))) };
+                const all = [...open, ...inbox()];
+                return { reserved: new Set(all.flatMap((p) => p.people || []).map(String)), taken: new Set(all.map((p) => Number(p.b))) };
             }
             async function makeList() {
                 const [buildings, vehicles, c] = await Promise.all([json('/api/buildings'), json('/api/vehicles'), json('/api/credits')]);
@@ -270,16 +282,31 @@
                 const builder = read('mks.autoExpand2.state.v1', {}) || {};
                 const { wishes } = E.readWishes({ needs: read('mks.autoDispatch.needs.v1', {}), drives: [], cfg: { minMissions: 2, specialWeight: 1 }, now: Date.now() });
                 plan = makePlan({ E, buildings, vehicles, people: scan.people, wishes, eduKeys: builder.eduKeys || {}, ...builderBusy(), maxPerType: ctx.cfg.maxPerType,
-                    maxPlace: ctx.cfg.maxPlace, refused: (b, what) => (refusals[`${b}:${what}`] || 0) > Date.now() });
+                    maxPlace: ctx.cfg.maxPlace, maxUpgrade: ctx.cfg.maxUpgrade, queued: queue(), refused: (b, what) => (refusals[`${b}:${what}`] || 0) > Date.now() });
                 plan.wishes = wishes.length;
             }
+            /* What takes days goes to Automatisch uitbreiden 2.0: it keeps the crew reserved,
+             * and buys the vehicle (and a level, after an upgrade) once the place is there. */
+            const INBOX_KEY = 'mks.autoExpand2.inbox.v1';
+            const inbox = () => read(INBOX_KEY, []);
+            const queue = () => {
+                const out = [...inbox(), ...((read('mks.autoExpand2.state.v1', {}) || {}).projects || []).filter((p) => p.q)];
+                return out.filter((x, i) => out.findIndex((y) => y.q === x.q) === i);
+            };
+            function enqueue(x, hold) {
+                if (queue().some((q) => q.b === x.b)) return false; // one per building
+                GM_setValue(INBOX_KEY, JSON.stringify([...inbox(), { q: `${x.b}:${x.vt}:${Date.now()}`, b: x.b, name: x.name, vt: x.vt, need: x.need, value: x.value, people: x.pids, at: Date.now(), ...(hold ? { hold } : {}) }]));
+                return true;
+            }
+
             // What the button does: ticked types, best first, as far as the credits go.
             function chosen() {
-                if (!plan) return { crew: [], buy: [], places: [], cost: 0, short: 0, n: 0 };
+                if (!plan) return { crew: [], buy: [], places: [], hand: [], cost: 0, short: 0, n: 0 };
                 let left = credits - ctx.cfg.buffer, short = 0;
                 const pay = (x) => { if (off.has(x.vt)) return false; if (x.cost > left) { short++; return false; } left -= x.cost; return true; };
                 const crew = plan.crew.filter((x) => !off.has(x.vt)), buy = plan.buy.filter(pay), places = plan.places.filter(pay);
-                return { crew, buy, places, short, cost: [...buy, ...places].reduce((n, x) => n + x.cost, 0), n: crew.length + buy.length + places.length };
+                const hand = plan.waiting.filter((x, i, all) => !off.has(x.vt) && all.findIndex((y) => y.b === x.b) === i);
+                return { crew, buy, places, hand, short, cost: [...buy, ...places].reduce((n, x) => n + x.cost, 0), n: crew.length + buy.length + places.length + hand.length };
             }
 
             /* ----------------------------------------------------------------
@@ -359,6 +386,9 @@
                 const todo = chosen(), jobs = [...todo.crew, ...todo.buy, ...todo.places];
                 let crewed = 0, bought = 0, placed = 0, spent = 0, bad = 0;
                 try {
+                    // Extensions that were already being built: the builder takes it from here.
+                    const handed = todo.hand.filter((x) => enqueue(x)).length;
+                    if (handed) note(`${handed} voertuig(en) in de wachtrij van Automatisch uitbreiden 2.0 gezet`);
                     for (const [i, x] of jobs.entries()) {
                         if (stopAsked) break;
                         if (i % 20 === 0 && await MKS.remoteStop()) { note('gestopt: STOP-bestand in je log-repository', 'warn'); break; }
@@ -372,7 +402,8 @@
                                 if (paid == null) continue;
                                 if (paid) { placed++; spent += paid; }
                                 if (x.act !== 'level') {
-                                    note(`${x.name}: ${x.act === 'ext' ? `uitbreiding "${x.extName}"` : 'station vergroten'} gestart (${nl(paid)} cr), ${VTN(x.vt)} volgt als het klaar is`);
+                                    enqueue(x, x.act === 'upgrade' ? Date.now() + 24.5 * 3600000 : 0);
+                                    note(`${x.name}: ${x.act === 'ext' ? `uitbreiding "${x.extName}"` : 'station vergroten'} gestart (${nl(paid)} cr), ${VTN(x.vt)} staat in de wachtrij van Automatisch uitbreiden 2.0`);
                                     bad = 0;
                                     continue;
                                 }
@@ -423,7 +454,7 @@
             }
             function buttons() {
                 if (gone) return;
-                const c = chosen(), n = c.n, levels = c.places.filter((x) => x.act === 'level').length, slow = c.places.length - levels;
+                const c = chosen(), n = c.n, levels = c.places.filter((x) => x.act === 'level').length, exts = c.places.filter((x) => x.act === 'ext').length, ups = c.places.length - levels - exts;
                 const open = scan && !scan.complete && Date.now() - scan.at < 12 * 3600000;
                 ctx.actions(busy ? [{ label: 'Stop', kind: 'danger', run: () => { stopAsked = true; } }] : [
                     { label: open ? 'Verder scannen' : 'Scan alle gebouwen', kind: n ? '' : 'primary', run: () => { job('scan', () => doScan(open)); },
@@ -431,7 +462,8 @@
                     { label: 'Lijst bijwerken', hidden: !scan, title: 'Zelfde scan, met de voertuigen, plekken en tekorten van nu', run: () => { job('lijst', async () => {}); } },
                     { label: `Koop en bemant (${n})`, kind: 'primary', hidden: !n, run: () => { job('kopen', doList); },
                         confirm: [`Samen ${nl(c.cost)} credits:`, c.buy.length && `- ${c.buy.length} voertuig(en) met hun personeel erop`, levels && `- ${levels} level(s), elk met een voertuig en personeel`,
-                            slow && `- ${slow} uitbreiding(en), de voertuigen daarvoor koop je later`, c.crew.length && `- ${c.crew.length} voertuig(en) die je al hebt bemannen (gratis)`, '\nDoorgaan?'].filter(Boolean).join('\n') },
+                            exts && `- ${exts} uitbreiding(en)`, ups && `- ${ups} klein(e) station(s) vergroten (24 uur)`,
+                            exts + ups + c.hand.length && `- ${exts + ups + c.hand.length} voertuig(en) in de wachtrij: Automatisch uitbreiden 2.0 koopt en bemant ze zodra de plek klaar is, buiten dit bedrag`, c.crew.length && `- ${c.crew.length} voertuig(en) die je al hebt bemannen (gratis)`, '\nDoorgaan?'].filter(Boolean).join('\n') },
                 ]);
             }
             const table = (head, rows) => `<div class="mks-tblwrap"><table class="mks-tbl"><thead><tr>${head.map((h) => `<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
@@ -449,7 +481,7 @@
                     for (const x of plan.buy) { const t = row(x); t.buy++; t.cost += x.cost; t.need = x.need; }
                     for (const x of plan.places) { const t = row(x); t[x.act === 'level' ? 'level' : 'ext']++; t.cost += x.cost; t.need = x.need; }
                     if (types.size) {
-                        parts.push(table(['', 'Voertuig', 'Te bemannen', 'Te kopen', 'Met level', 'Uitbreiding', 'Kosten', 'Voor tekort'], [...types].map(([vt, t]) => `<tr><td><input type="checkbox" data-vt="${vt}" ${off.has(vt) ? '' : 'checked'} ${busy ? 'disabled' : ''}></td>
+                        parts.push(table(['', 'Voertuig', 'Te bemannen', 'Te kopen', 'Met level', 'Uitbreiding of vergroten', 'Kosten nu', 'Voor tekort'], [...types].map(([vt, t]) => `<tr><td><input type="checkbox" data-vt="${vt}" ${off.has(vt) ? '' : 'checked'} ${busy ? 'disabled' : ''}></td>
                             <td>${esc(VTN(vt))}</td><td class="mono">${t.crew || ''}</td><td class="mono"><b>${t.buy || ''}</b></td><td class="mono">${t.level || ''}</td><td class="mono">${t.ext || ''}</td><td class="mono">${t.cost ? nl(t.cost) : ''}</td><td>${esc(t.need)}</td></tr>`)));
                         if (c.short) parts.push(`<p class="mks-note">${c.short} aankopen vallen nu af: je hebt ${nl(credits)} credits en bewaart er ${nl(ctx.cfg.buffer)}.</p>`);
                     } else parts.push('<p class="mks-note">Geen passend vrij personeel gevonden voor een lege wagen of een tekort.</p>');
@@ -458,8 +490,10 @@
                     const what = (x) => (!x.act ? '' : x.act === 'level' ? 'level' : x.act === 'ext' ? `alleen uitbreiding: ${x.extName}` : 'alleen station vergroten');
                     if (all.length) parts.push(ctx.fold('list', 'Per gebouw', table(['Gebouw', 'Voertuig', 'Personeel', 'Plek', 'Kosten nu'], all.slice(0, 400)
                         .map((x) => `<tr><td>${link(x.b, x.name)}</td><td>${esc(VTN(x.vt))}</td><td class="mono">${x.pids.length}</td><td>${esc(what(x))}</td><td class="mono">${x.car ? 'gratis' : nl(x.cost)}</td></tr>`)), { count: all.length }));
-                    if (plan.waiting.length) parts.push(ctx.fold('waiting', 'Uitbreiding in aanbouw', `<p class="mks-note">Is een uitbreiding klaar, klik dan op <b>Lijst bijwerken</b>: het voertuig staat dan bij Te kopen.</p>${table(['Gebouw', 'Voertuig'], plan.waiting
-                        .map((x) => `<tr><td>${link(x.b, x.name)}</td><td>${esc(VTN(x.vt))}</td></tr>`))}`, { count: plan.waiting.length }));
+                    const line = queue(), late = inbox().some((x) => Date.now() - x.at > 180000);
+                    if (late) parts.push('<p class="mks-note"><b>Zet Automatisch uitbreiden 2.0 aan</b>: er staan voertuigen in de wachtrij die hij moet afmaken.</p>');
+                    if (line.length + c.hand.length) parts.push(ctx.fold('waiting', 'Wachtrij: plek in aanbouw', table(['Gebouw', 'Voertuig', 'Stand'], [...line.map((x) => [x, x.wait || (x.hold ? 'station wordt vergroot' : 'wacht op Automatisch uitbreiden 2.0')]), ...c.hand.map((x) => [x, 'nog niet in de wachtrij: klik op Koop en bemant'])]
+                        .map(([x, how]) => `<tr><td>${link(x.b, x.name)}</td><td>${esc(VTN(x.vt))}</td><td>${esc(how)}</td></tr>`)), { count: line.length + c.hand.length }));
                     if (plan.later.length) parts.push(ctx.fold('later', 'Plek te duur of nu niet te koop', table(['Voertuig', 'Gebouwen', 'Goedkoopste', 'Nodig', 'Samen met voertuig'], plan.later
                         .map((x) => `<tr><td>${esc(VTN(x.vt))}</td><td class="mono">${x.count}</td><td>${link(x.b, x.name)}</td><td>${HOW[x.act]}${x.ext ? `: ${esc(x.ext)}` : ''}</td><td class="mono">${nl(x.cost)}</td></tr>`)), { count: plan.later.length }));
                     const names = {};

@@ -172,6 +172,38 @@ const tests = {
         for (const v of g.v) assert.strictEqual(g.people[v.building_id].filter((p) => p.car === v.id).length, 2);
         assert.deepStrictEqual(r.warns(), []);
     },
+    async 'queued by another module: waits for the bigger station, then level, vehicle and crew'() {
+        const lv = E.BUILDING[17].lv.length;
+        const g = new Game({ credits: 1e6, buildings: [{ id: 1, building_type: 0, small_building: true, level: lv }], vehicles: Array.from({ length: E.site({ id: 1, building_type: 0, small_building: true, level: lv }, []).max }, () => ({ building_id: 1, vehicle_type: 8 })) });
+        g.people[1][0].edu.elw2 = 1;
+        const r = play(g), who = g.people[1][0].pid;
+        const item = { q: 'a', b: 1, name: 'B1', vt: 19, need: 'HOvD', value: 1e6, people: [who], hold: Date.now() + 1e6 };
+        r.feed({ inbox: JSON.stringify([item]) });
+        r.feed({ inbox: JSON.stringify([item]) }); // the page had not heard yet
+        assert.strictEqual(r.state.projects.length, 1);
+        assert.deepStrictEqual(r.events.filter((e) => e[0] === 'queued').map((e) => e[1]), [['a'], ['a']]);
+        await r.once();
+        assert.deepStrictEqual([cars(g, 19).length, g.spentAll, r.state.projects[0].wait], [0, 0, 'station wordt vergroot']);
+        r.state.projects[0].hold = 1 + Date.now() - 1000;
+        await r.once();
+        assert.strictEqual(cars(g, 19).length, 0); // time is up, but the game still says small
+        g.b[0].small_building = false;
+        await r.once();
+        assert.deepStrictEqual([cars(g, 19), g.b[0].level, g.people[1][0].car != null, r.state.projects.length], [[1], lv + 1, true, 0]);
+        assert.deepStrictEqual(r.warns(), []);
+    },
+    async 'queued by another module: an extension being built'() {
+        const g = new Game({ credits: 1e6, buildings: [{ id: 1, building_type: 11, extensions: [{ type_id: 8, caption: 'Bereden Brigade', available: false }] }] });
+        const who = g.people[1].slice(0, 4);
+        who.forEach((y) => { y.edu.police_horse = 1; });
+        const r = play(g);
+        r.feed({ inbox: JSON.stringify([{ q: 'a', b: 1, name: 'B1', vt: 73, need: 'x', value: 1, people: who.map((y) => y.pid) }]) });
+        await r.once();
+        assert.deepStrictEqual([cars(g, 73).length, r.state.projects[0].wait], [0, 'uitbreiding wordt gebouwd']);
+        g.finish();
+        await r.once();
+        assert.deepStrictEqual([cars(g, 73), who.every((y) => y.car)], [[1], true]);
+    },
     async 'refused extension: the next building gets it, not the same one again'() {
         const g = new Game({ buildings: [{ id: 2, building_type: 0, level: 3 }, { id: 3, building_type: 0, level: 3, latitude: 52.5 }], refuseExt: (b) => b.id === 2 });
         const r = play(g, { needs: { 'DA-SIG': need(9000, 8) } });

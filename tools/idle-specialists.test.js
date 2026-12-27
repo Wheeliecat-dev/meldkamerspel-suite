@@ -69,6 +69,20 @@ const tests = {
         const on = plan({ ...x, buildings: [{ ...b, extensions: [{ type_id: 8, caption: 'Bereden Brigade', available: true }] }] });
         assert(on.buy.length > 0);
     },
+    'a full small station at its last level is made a full one, a few at a time'() {
+        const small = (id) => fire(id, { small_building: true, level: E.BUILDING[17].lv.length });
+        const cars = (id) => Array.from({ length: E.site(small(id), []).open }, (_, i) => ({ id: id * 100 + i, building_id: id, vehicle_type: 0, assigned_personnel_count: 9 }));
+        const x = { buildings: [small(1), small(2)], vehicles: [...cars(1), ...cars(2)], people: { 1: folk(2, 'elw2'), 2: folk(1, 'elw2') }, wishes: [wish('HOvD', HOVD, 1e6)], maxPlace: 250000 };
+        assert.deepStrictEqual(plan({ ...x, maxUpgrade: 3 }).places.map((p) => [p.act, p.cost]), [['upgrade', 700000], ['upgrade', 700000]]);
+        assert.strictEqual(plan({ ...x, maxUpgrade: 1 }).places.length, 1);
+        const off = plan(x);
+        assert.deepStrictEqual([off.places.length, off.later[0].act], [0, 'upgrade']);
+    },
+    'what is in the queue counts for the limit'() {
+        const x = { buildings: [fire(1), fire(2)], people: { 1: folk(1, 'elw2') }, wishes: [wish('HOvD', HOVD, 1e6)], maxPerType: 1 };
+        assert.strictEqual(plan(x).buy.length, 1);
+        assert.strictEqual(plan({ ...x, queued: [{ b: 2, need: 'HOvD', vt: HOVD }] }).buy.length, 0);
+    },
     'a limit per shortage'() {
         const x = { buildings: [fire(1, { level: 19 })], people: { 1: folk(15, 'elw2') } };
         assert.strictEqual(plan({ ...x, wishes: [wish('HOvD', HOVD, 1e6, 1000)], maxPerType: 3 }).buy.length, 3);
