@@ -30,6 +30,10 @@ MKS.module({
             help: 'Eigen inzetten die je met de missiefilters verbergt, worden overgeslagen.' },
         { key: 'events', group: 'Inzetten', label: 'Teamevenementen meedoen', type: 'bool', default: true,
             help: 'Een teamevenement krijgt alles wat het nog mist, als het compleet kan en per voertuig genoeg oplevert.' },
+        { key: 'teamMissions', group: 'Inzetten', label: 'Gedeelde teaminzetten helemaal afmaken', type: 'bool', default: false,
+            help: 'Stuurt naar gedeelde inzetten van teamgenoten alles wat ze nog missen, stuurt na wat er later bij komt en brengt arrestanten weg. '
+                + 'Begint alleen als alles beschikbaar is. Je eigen inzetten en teamevenementen kiezen eerst. '
+                + 'Werkt ook als je teaminzetten verbergt. Geplande teaminzetten doen niet mee.' },
         { key: 'planned', group: 'Inzetten', label: 'Geplande inzetten meedoen', type: 'bool', default: true,
             help: 'Vanaf 25 minuten voor de start, alleen zonder schaarse voertuigen en als ze genoeg opleveren per voertuig per uur.' },
         { key: 'plannedMin', parent: 'planned', label: 'Minimaal per voertuig per uur', type: 'number', default: 400, min: 0, max: 5000, step: 50, unit: 'credits' },
@@ -514,7 +518,7 @@ MKS.module({
                 }
                 demand[k] = 0;
             }
-            for (const m of missions) for (const [k, n] of Object.entries(m.need)) demand[k] += m.planned ? 0 : n;
+            for (const m of missions) for (const [k, n] of Object.entries(m.need)) demand[k] += m.planned || m.team ? 0 : n;
             for (const k of keys) scarcity[k] = AMOUNT.has(k) ? 0 : Math.min(20, demand[k] / Math.max(1, freeOf[k].length));
             // Vehicles that also do a scarcer job are the last choice for a plain one.
             const jobScarcity = {};
@@ -546,6 +550,8 @@ MKS.module({
                 }
                 return { need, dropped };
             };
+            // Own missions and team events choose first, then teammates' missions, then planned ones.
+            const turn = (m) => (m.planned ? 2 : m.team ? 1 : 0);
             const list = missions.map((m) => {
                 const t = trim(m);
                 const units = Object.entries(t.need).filter(([k]) => !AMOUNT.has(k));
@@ -553,7 +559,7 @@ MKS.module({
                 const count = units.reduce((sum, [, n]) => sum + n, 0);
                 return { m, ...t, count, scarce: units.some(([k]) => scarcity[k] > 0.7), score: (Math.max(m.credits, 300) * (m.topUp ? 3 : 1)) / cost };
             }).filter((x) => x.count || Object.keys(x.need).length)
-                .sort((a, b) => Number(!!a.m.planned) - Number(!!b.m.planned) || b.score - a.score);
+                .sort((a, b) => turn(a.m) - turn(b.m) || b.score - a.score);
 
             const sends = [], blocked = [], kept = [];
             for (const x of list) {
@@ -608,7 +614,7 @@ MKS.module({
                     if (!missing.length) continue;
                 }
                 blocked.push({ m, short, far, need });
-                if (partial || m.planned || !(opt.gatherMin > 0)) continue;
+                if (partial || m.planned || m.team || !(opt.gatherMin > 0)) continue;
                 // Keep what is free? Only when the rest is really on its way back.
                 const wait = Math.max(...missing.map((k) => (AMOUNT.has(k) || far[k] || ownedOf[k] < need[k] || !outOf[k] ? Infinity : short[k] / (outOf[k] / opt.cycleMin))));
                 const since = holds.get(m.id);
@@ -835,7 +841,8 @@ MKS.module({
         }
         const attr = (el, n) => (el.getAttribute(n) || '').replace(/^null$/, '');
         const text = (el) => (el ? el.textContent : '').replace(/\s+/g, ' ').trim();
-        const LISTS = [['#mission_list', 'own'], ['#mission_list_krankentransporte', 'transport'], ['#mission_list_sicherheitswache', 'planned'], ['#mission_list_alliance_event', 'event']];
+        const LISTS = [['#mission_list', 'own'], ['#mission_list_krankentransporte', 'transport'], ['#mission_list_sicherheitswache', 'planned'], ['#mission_list_alliance_event', 'event'],
+            ['#mission_list_alliance', 'team'], ['#mission_list_krankentransporte_alliance', 'team']];
         const startsIn = (e) => {
             const t = e.textContent.match(/Begint in:\s*(?:(\d+):)?(\d+):(\d+)/);
             return t ? ((Number(t[1] || 0) * 60 + Number(t[2])) * 60 + Number(t[3])) * 1000 : 0;
@@ -845,6 +852,7 @@ MKS.module({
             for (const [sel, kind] of LISTS) {
                 if (kind === 'planned' && !ctx.cfg.planned) continue;
                 if (kind === 'event' && !ctx.cfg.events) continue;
+                if (kind === 'team' && !ctx.cfg.teamMissions) continue;
                 for (const e of document.querySelectorAll(`${sel} .missionSideBarEntry[mission_id][mission_type_id]`)) {
                     const id = e.getAttribute('mission_id');
                     const missing = text(document.getElementById(`mission_missing_${id}`));
@@ -881,7 +889,7 @@ MKS.module({
                 const mine = there.get(m.id) || [];
                 const red = !!(m.missing || m.patientText);
                 let want;
-                if (!mine.length && m.fresh && !(m.kind === 'event' && m.missing)) {
+                if (!mine.length && m.fresh && !((m.kind === 'event' || m.kind === 'team') && m.missing)) {
                     const info = data[m.key] || data[m.type];
                     if (!info) { addNeed('other', 'Onbekend inzettype (inzetgegevens vernieuwen)', 0, m); continue; }
                     want = E.fullNeed(m, info);
@@ -896,7 +904,7 @@ MKS.module({
                     want.need = E.subtractDriving(want.need, mine.filter((v) => v.fms !== 4 || now - v.since < 20000).map((v) => v.type));
                 } else continue;
                 if (!Object.keys(want.need).length) continue;
-                out.push({ ...m, need: want.need, optional: want.optional, topUp: mine.length > 0, planned: m.kind === 'planned' });
+                out.push({ ...m, need: want.need, optional: want.optional, topUp: mine.length > 0, planned: m.kind === 'planned', team: m.kind === 'team' });
             }
             return out;
         }
@@ -962,7 +970,7 @@ MKS.module({
             const what = Object.entries(kinds).map(([k, n]) => `${n}× ${E.caption(k)}`).join(', ');
             const without = s.dropped.length ? `; eerst zonder ${s.dropped.map(E.caption).join(', ')}` : '';
             addLog(m.name, `${m.topUp ? 'nagestuurd' : 'gealarmeerd'}: ${what} (tot ${Math.round(s.km)} km, ${ctx.nl(m.credits)} cr)${without}`, 'ok');
-            recordEvent({ kind: m.kind === 'event' ? 'team' : 'mission', v: 2, result: 'sent', mode: m.topUp ? 'topup' : 'full', id: m.id, name: m.name, type: m.key, credits: m.credits,
+            recordEvent({ kind: m.kind === 'event' || m.kind === 'team' ? 'team' : 'mission', v: 2, result: 'sent', mode: m.topUp ? 'topup' : 'full', id: m.id, name: m.name, type: m.key, credits: m.credits,
                 n: ids.length, km: Math.round(s.km * 10) / 10, dropped: s.dropped.length ? s.dropped : undefined });
             recordLongDrives(m, s.picks);
         }
@@ -1222,6 +1230,7 @@ MKS.module({
             eventsDirty = true;
         }
         function addNeed(kind, name, units, m) {
+            if (m.kind === 'team') return; // a teammate's shortage is not a reason to buy
             if (E.countNeed(needs, kind, name, units, m, Date.now())) needsDirty = true;
         }
         function recordLongDrives(m, picks) {
@@ -1257,7 +1266,7 @@ MKS.module({
                 get needs() { return needs; }, get events() { return events; }, get stats() { return stats; }, get running() { return running; }, get log() { return log; },
                 get spawned1h() { return spawned1h(); },
                 get holds() { return ((last && last.kept) || []).map((k) => ({ id: k.m.id, name: k.m.name, credits: k.m.credits, keys: k.keep })); },
-                get team() { return { on: !!ctx.cfg.events, listed: document.querySelectorAll('#mission_list_alliance_event .missionSideBarEntry').length }; },
+                get team() { return { on: !!(ctx.cfg.events || ctx.cfg.teamMissions), listed: document.querySelectorAll('#mission_list_alliance_event .missionSideBarEntry, #mission_list_alliance .missionSideBarEntry').length }; },
             };
         }
 
@@ -1323,8 +1332,8 @@ MKS.module({
             const now = Date.now(), ids = new Set(blocked.map((b) => b.m.id));
             for (const id of firstShort.keys()) if (!ids.has(id)) firstShort.delete(id);
             for (const b of blocked) {
-                // Team events ask for hundreds of vehicles: not a reason to buy.
-                if (b.m.planned || b.m.kind === 'event') continue;
+                // Team events ask for hundreds of vehicles, and teammates' missions are extra: not a reason to buy.
+                if (b.m.planned || b.m.kind === 'event' || b.m.kind === 'team') continue;
                 if (!firstShort.has(b.m.id)) firstShort.set(b.m.id, now);
                 if (now - firstShort.get(b.m.id) < 120000) continue;
                 for (const [k, n] of Object.entries(b.short)) if (!E.AMOUNT.has(k)) addNeed(b.far[k] ? 'far' : 'short', E.caption(k), n, b.m);
@@ -1430,7 +1439,7 @@ MKS.module({
             // What the waiting missions are short of, by the credits that are waiting for it.
             const lack = {}, lackTeam = {};
             for (const b of (last && last.blocked) || []) {
-                const into = b.m.kind === 'event' ? lackTeam : lack;
+                const into = b.m.kind === 'event' || b.m.kind === 'team' ? lackTeam : lack;
                 for (const [k, n] of Object.entries(b.short)) {
                     const x = into[k] || (into[k] = { missions: 0, units: 0, credits: 0 });
                     x.missions++; x.units += n; x.credits += b.m.credits;
@@ -1449,7 +1458,7 @@ MKS.module({
                 </div>
                 ${lacks.length ? ctx.fold('lack', 'Hier wachten credits op', `<p class="mks-note">Je eigen inzetten. Bovenaan staat het voertuig waar nu de meeste credits op wachten.</p>
                     ${lackTable(lack)}`, { open: true, count: lacks.length }) : ''}
-                ${lacksTeam.length ? ctx.fold('lackTeam', 'Tekort voor teamevenementen', `<p class="mks-note">Telt niet mee voor Automatisch uitbreiden.</p>
+                ${lacksTeam.length ? ctx.fold('lackTeam', 'Tekort voor teaminzetten en -evenementen', `<p class="mks-note">Telt niet mee voor Automatisch uitbreiden.</p>
                     ${lackTable(lackTeam)}`, { count: lacksTeam.length }) : ''}
                 ${kept.length ? ctx.fold('kept', 'Bewaard voor een betere inzet', table(['Inzet', 'Credits', 'Bewaard', 'Wacht op'],
                     kept.map((k) => `<tr><td>${esc(k.m.name)}</td><td class="mono">${ctx.nl(k.m.credits)}</td><td>${units(k.keep)}</td><td>${units(k.short)}</td></tr>`)), { open: true, count: kept.length }) : ''}

@@ -36,6 +36,18 @@ const tests = {
         assert.deepStrictEqual(r.sends[0].ids, [near[0].id]);
         assert.deepStrictEqual(r.blocked[0].short, { elw3: 1 });
     },
+    "a teammate's mission: after the own ones, complete or not at all, then topped up"() {
+        const team = (id, credits, need, x = {}) => mission(id, credits, need, { team: true, ...x });
+        const own = E.plan({ missions: [team('t', 50000, { fire: 1 }), mission('own', 500, { fire: 1 })], vehicles: car(1) });
+        assert.deepStrictEqual(sent(own), ['own']);
+        const both = E.plan({ missions: [team('t', 50000, { fire: 2 }), mission('own', 500, { fire: 1 })], vehicles: car(1, 3) });
+        assert.deepStrictEqual(sent(both), ['own', 't']);
+        assert.deepStrictEqual(sent(E.plan({ missions: [team('t', 50000, { fire: 2 })], vehicles: car(1) })), []);
+        assert.deepStrictEqual(sent(E.plan({ missions: [team('t', 50000, { fire: 2 }, { topUp: true })], vehicles: car(1) })), ['t']);
+        // Its needs do not make a vehicle scarce for the own missions.
+        const calm = E.plan({ missions: [team('t', 900, { gwmesstechnik: 9 }), mission('own', 500, { fire: 1, gwmesstechnik: 1 }, { optional: { gwmesstechnik: 10 } })], vehicles: [...car(1), ...car(11, 2)] });
+        assert.deepStrictEqual([sent(calm), calm.sends[0].dropped], [['own'], []]);
+    },
     'no vehicle goes twice'() {
         const r = E.plan({ missions: Array.from({ length: 9 }, (_, i) => mission(`m${i}`, 1000 + i, { fire: 2, wasser_amount: 5000 })), vehicles: car(1, 20) });
         const ids = r.sends.flatMap((s) => s.ids);
