@@ -48,6 +48,35 @@ const tests = {
         const calm = E.plan({ missions: [team('t', 900, { gwmesstechnik: 9 }), mission('own', 500, { fire: 1, gwmesstechnik: 1 }, { optional: { gwmesstechnik: 10 } })], vehicles: [...car(1), ...car(11, 2)] });
         assert.deepStrictEqual([sent(calm), calm.sends[0].dropped], [['own'], []]);
     },
+    'big mission: 50 ambulances and an OvD-G go ahead when an NHT is missing'() {
+        const want = E.fullNeed({ type: '1275', patients: 0 }, { n: { fire: 3, 'vt:100': 2 }, p: 150 });
+        assert.strictEqual(E.bigMission(want, 150, 50), true);
+        assert.strictEqual(want.need.rtw, 50);
+        const big = (x) => mission('big', 17970, { ...want.need, kdow_orgl: 1 }, { big: true, ...x });
+        const fleet = [...car(16, 80), ...car(38, 2), ...car(1, 5)];
+        const r = E.plan({ missions: [big()], vehicles: fleet, holds: new Map([['big', 1]]), cfg: { gatherMin: 30 } });
+        const kinds = {};
+        r.sends[0].picks.forEach((p) => { kinds[p.key] = (kinds[p.key] || 0) + 1; });
+        assert.deepStrictEqual(kinds, { kdow_orgl: 1, rtw: 50 });
+        assert.deepStrictEqual([r.sends[0].ahead, r.sends[0].dropped.sort(), r.kept.length, r.blocked[0].short], [true, ['fire', 'vt:100'], 0, { 'vt:100': 2 }]);
+        // No OvD-G free: the ambulances do not wait for it. Too few ambulances: they do wait.
+        assert.strictEqual(E.plan({ missions: [big()], vehicles: car(16, 30) }).sends[0].ids.length, 30);
+        assert.strictEqual(E.plan({ missions: [big()], vehicles: car(16, 9) }).sends.length, 0);
+        // Everything there: all of it goes at once. A small mission still waits for all.
+        const full = E.plan({ missions: [big()], vehicles: [...fleet, ...car(100, 2)] });
+        assert.deepStrictEqual([full.sends[0].ahead, full.sends[0].ids.length], [false, 56]);
+        assert.strictEqual(E.plan({ missions: [mission('small', 900, { rtw: 2, 'vt:100': 1 })], vehicles: car(16, 9) }).sends.length, 0);
+        // Vehicles taken for it are not given to the next mission as well.
+        const two = E.plan({ missions: [big(), big({ id: 'b2', name: 'b2' })], vehicles: car(16, 80) });
+        const ids = two.sends.flatMap((s) => s.ids);
+        assert.deepStrictEqual([ids.length, new Set(ids).size], [80, 80]);
+    },
+    'big mission: never more than 50 ambulances there at once'() {
+        const left = (n) => { const w = { need: { rtw: 100, fire: 1 } }; E.bigMission(w, 150, 50, Array(n).fill('16')); return w.need; };
+        assert.deepStrictEqual([left(0), left(30), left(50)], [{ rtw: 50, fire: 1 }, { rtw: 20, fire: 1 }, { fire: 1 }]);
+        const small = { need: { rtw: 8 } };
+        assert.deepStrictEqual([E.bigMission(small, 8, 50), small.need.rtw, E.bigMission({ need: { rtw: 99 } }, 99, 0)], [false, 8, false]);
+    },
     'no vehicle goes twice'() {
         const r = E.plan({ missions: Array.from({ length: 9 }, (_, i) => mission(`m${i}`, 1000 + i, { fire: 2, wasser_amount: 5000 })), vehicles: car(1, 20) });
         const ids = r.sends.flatMap((s) => s.ids);
