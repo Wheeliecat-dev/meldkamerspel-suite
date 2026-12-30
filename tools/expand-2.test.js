@@ -28,7 +28,7 @@ class Game {
         const ext = spec.ext.filter((d) => !b.extensions.some((e) => e.type_id === d[0])).map((d) => `<tr><td><b>${d[1]}</b><br>Maakt voertuigen mogelijk</td><td>7 dagen</td>
             <td><a data-method="post" class='btn' href="/buildings/${b.id}/extension/credits/${d[0]}?x=1">${nl(d[2])} Credits</a> <a href="/buildings/${b.id}/extension/coins/${d[0]}">20 Coins</a></td></tr>`).join('');
         const school = [4, 8].includes(b.building_type) && !b.used ? `<form action="/buildings/${b.id}/education" method="post"><input type="hidden" name="authenticity_token" value="t&amp;1">
-            <select name="education_select"><option value=""></option><option value="gw_messtechnik:3">Verkenningseenheid Brandweer (3 Dagen)</option><option value="ovd_p:7">Officier van Dienst - Politie (7 Dagen)</option></select>
+            <select name="education_select"><option value=""></option><option value="gw_messtechnik:3">Verkenningseenheid Brandweer (3 Dagen)</option><option value="ovd_p:7">Officier van Dienst - Politie (7 Dagen)</option><option value="police_heli:7">Politiehelikopter (7 Dagen)</option></select>
             <input type="submit" name="commit" value="Opleiden"></form>` : '';
         return `<html><script>var a = "Voertuigen: 9 van maximaal 9";</script><body><dl><dt>Voertuigen:</dt><dd>${cars.length} van maximaal ${this.parking(b)}</dd></dl>${this.say || ''}
             <table>${ext}</table>${school}${cars.length ? `<table id="vehicle_table">${cars.map((v) => `<tr><td><a href="/vehicles/${v.id}">x</a><a href="/vehicles/${v.id}/edit">e</a></td></tr>`).join('')}</table>` : ''}</body></html>`;
@@ -55,7 +55,7 @@ class Game {
         if (p === '/api/alliance_buildings') return out([]);
         if (p === '/schoolings') return out('<table></table>');
         if (p === '/buildings/new') return out(`<form action="/buildings"><input name="authenticity_token" type="hidden" value="t"><input type="text" name="building[name]" value="">
-            ${[0, 17, 11, 5, 18, 4].map((t) => `<input type="submit" id="build_credits_${t}" name="commit" value="Bouwen (${nl(E.BUILDING[t].cost)} Credits)">`).join('')}</form>`);
+            ${[0, 17, 11, 5, 18, 4, 9].map((t) => `<input type="submit" id="build_credits_${t}" name="commit" value="Bouwen (${nl(E.BUILDING[t].cost)} Credits)">`).join('')}</form>`);
         const body = new URLSearchParams(opt.body || '');
         if (p === '/buildings' && post) {
             const t = Number(body.get('building[building_type]')), small = t === 17 || t === 18;
@@ -293,6 +293,103 @@ const tests = {
         const r = play(g, { needs: { 'Officier van Dienst - Politie': need(9000, 100) } });
         for (let i = 0; i < 4; i++) await r.once();
         assert.strictEqual(g.b.filter((b) => b.building_type === 11).length, 1);
+    },
+    async 'waiting for a classroom does not take the places of other projects'() {
+        const g = new Game({ buildings: Array.from({ length: 8 }, (_, i) => ({ id: i + 2, building_type: 0, level: 3, latitude: 52 + i / 10 })) });
+        const waiting = (n) => Array.from({ length: n }, (_, i) => ({ b: i + 2, name: 'B', vt: 11, need: 'Dienstbus Verkenningseenheid Brandweer', value: 1, at: Date.now(), next: Date.now() + DAY, wants: true }));
+        const r = play(g, { needs: { Redvoertuig: need(9000, 20) }, cfg: { maxOpen: 3 }, state: { projects: waiting(4) } });
+        await r.once();
+        assert.strictEqual(r.state.projects.filter((p) => p.wants).length, 4, 'the waiting ones stay');
+        assert(cars(g, 18).length > 0, 'and others are bought');
+    },
+    async 'a long classroom queue gets no new projects, other vehicles do'() {
+        const g = new Game({ buildings: Array.from({ length: 50 }, (_, i) => ({ id: i + 2, building_type: 0, level: 3, latitude: 51 + i / 25 })) });
+        const projects = Array.from({ length: 40 }, (_, i) => ({ b: i + 2, name: 'B', vt: 11, need: 'Dienstbus Verkenningseenheid Brandweer', value: 1, at: Date.now(), next: Date.now() + DAY, wants: true }));
+        const r = play(g, { needs: { 'Dienstbus Verkenningseenheid Brandweer': need(9000, 200), 'Hoofdofficier van Dienst - Brandweer': need(9000, 200), Redvoertuig: need(5000, 20) }, state: { projects } });
+        await r.once();
+        assert.strictEqual(r.state.projects.length, 40);
+        assert(cars(g, 18).length > 0);
+    },
+    async 'classrooms: another school is extended while one is building'() {
+        const room = (id, available) => ({ caption: 'Extra klaslokaal', type_id: id, available, enabled: true });
+        const run = async (second) => {
+            const g = new Game({ credits: 9e6, posts: [[52.05, 5.05, 'F', 'Nieuw']], buildings: [{ id: 2, building_type: 0, level: 3 },
+                { id: 4, building_type: 4, personal_count: 0, used: true, extensions: [room(0, false)] }, { id: 5, building_type: 4, personal_count: 0, used: true, extensions: second }] });
+            const projects = [{ b: 2, name: 'B2', vt: 11, need: 'Dienstbus Verkenningseenheid Brandweer', value: 1, at: Date.now(), next: Date.now() + DAY, wants: true }];
+            const r = play(g, { cfg: { doSchools: true }, state: { projects, waitClass: { 4: Date.now() - 3 * 3600000 } } });
+            await r.once(); await r.once();
+            return [g.b[1].extensions.length, g.b[2].extensions.length, g.b.length];
+        };
+        assert.deepStrictEqual(await run([]), [1, 1, 3], 'one more room, at the free school, once a day');
+        assert.deepStrictEqual(await run([room(0, true), room(1, true), room(2, true)]), [1, 3, 3], 'all others full: wait, no new school');
+    },
+    async 'long fire queue: a new academy within 50 m of an own one, once'() {
+        const room = (id, available) => ({ caption: 'Extra klaslokaal', type_id: id, available, enabled: true });
+        const run = async (credits, queue) => {
+            const g = new Game({ credits, buildings: [{ id: 4, building_type: 4, personal_count: 0, used: true, extensions: [room(0, true), room(1, true), room(2, false)] },
+                ...Array.from({ length: 25 }, (_, i) => ({ id: i + 10, building_type: 0, level: 3, latitude: 52.2 + i / 50 }))] });
+            const projects = Array.from({ length: queue }, (_, i) => ({ b: i + 10, name: 'B', vt: 11, need: 'Dienstbus Verkenningseenheid Brandweer', value: 1, at: Date.now(), next: Date.now() + DAY, wants: true }));
+            const r = play(g, { needs: { Redvoertuig: need(9000, 20) }, cfg: { doSchools: true }, state: { projects, waitClass: { 4: Date.now() - 3 * 3600000 } } });
+            for (let i = 0; i < 2; i++) await r.once();
+            g.b.forEach((b) => { if (b.building_type === 4) b.used = true; });
+            const spent = g.spentAll;
+            for (let i = 0; i < 3; i++) await r.once();
+            return { g, r, late: g.spentAll - spent, schools: g.b.filter((b) => b.building_type === 4) };
+        };
+        const a = await run(9e6, 25);
+        assert.strictEqual(a.schools.length, 2);
+        const d = E.km([a.schools[0].latitude, a.schools[0].longitude], [a.schools[1].latitude, a.schools[1].longitude]);
+        assert(d > 0.02 && d <= 0.05, `${d} km`);
+        assert.deepStrictEqual(a.r.warns(), []);
+        assert.strictEqual((await run(9e6, 5)).schools.length, 1, 'a short queue waits for the room');
+        const poor = await run(500000, 25);
+        assert.strictEqual(poor.schools.length, 1);
+        assert.strictEqual(poor.late, 0, 'saves for it instead of buying other things');
+        // A reload right after the order: not a second one.
+        const again = play(a.g, { cfg: { doSchools: true }, state: { ...JSON.parse(JSON.stringify(a.r.state)), newPost: {}, waitClass: { 4: Date.now() - 3 * 3600000 } } });
+        a.g.b.forEach((b) => { b.used = true; if (b.building_type === 4) b.extensions = [room(0, true), room(1, true), room(2, false)]; });
+        await again.once(); await again.once();
+        assert.strictEqual(a.g.b.filter((b) => b.building_type === 4).length, 2);
+    },
+    async 'busy OvD-P shortage: the next headquarters after hours, not a week'() {
+        const at = (h) => ({ 'Officier van Dienst - Politie': Date.now() - h * 3600000 });
+        const run = async (hours, n) => {
+            const g = new Game({ credits: 9e6, buildings: [{ id: 2, building_type: 11, personal_count: 9 }], vehicles: [{ building_id: 2, vehicle_type: 35 }, { building_id: 2, vehicle_type: 35 }],
+                posts: Array.from({ length: 9 }, (_, i) => [52.05 + i / 50, 5.05, 'P', `Bureau ${i}`]) });
+            const r = play(g, { needs: { 'Officier van Dienst - Politie': need(9000, n) }, state: { projects: [], newPost: at(hours) } });
+            for (let i = 0; i < 3; i++) await r.once();
+            assert.deepStrictEqual(r.warns(), []);
+            return g.b.length;
+        };
+        assert.strictEqual(await run(8, 200), 2, 'one, and then hours again');
+        assert.strictEqual(await run(2, 200), 1);
+        assert.strictEqual(await run(8, 10), 1, 'a small shortage: not yet');
+    },
+    async 'a headquarters is saved for: smaller shortages do not eat the money'() {
+        const g = new Game({ credits: 300000, buildings: [{ id: 2, building_type: 11, personal_count: 9 }, ...Array.from({ length: 9 }, (_, i) => ({ id: i + 10, building_type: 0, level: 3, latitude: 52 + i / 10 }))],
+            vehicles: [{ building_id: 2, vehicle_type: 35 }, { building_id: 2, vehicle_type: 35 }], posts: [[52.05, 5.05, 'P', 'Bureau']] });
+        const r = play(g, { needs: { 'Officier van Dienst - Politie': need(9000, 200), Redvoertuig: need(500, 20) }, cfg: { doExtensions: false } });
+        await r.once(); await r.once();
+        assert.strictEqual(g.spentAll, 0);
+        g.credits += 400000;
+        await r.once();
+        assert.strictEqual(g.b.filter((b) => b.building_type === 11).length, 2);
+    },
+    async 'police helicopter: a station at a police post, one a week'() {
+        const g = new Game({ credits: 9e6, buildings: [{ id: 2, building_type: 9 }], vehicles: [{ building_id: 2, vehicle_type: 28 }], posts: [[52.05, 5.05, 'P', 'Bureau A'], [52.1, 5.05, 'P', 'Bureau B']] });
+        const r = play(g, { needs: { Politiehelikopter: need(9000, 200) } });
+        for (let i = 0; i < 3; i++) await r.once();
+        assert.deepStrictEqual(g.b.slice(1).map((b) => [b.building_type, b.caption]), [[9, 'Politiehelikopter Bureau A']]);
+        assert.deepStrictEqual(r.warns(), []);
+    },
+    async 'police helicopter: crew trained at the police academy, then bought'() {
+        const g = new Game({ credits: 9e6, buildings: [{ id: 2, building_type: 9 }, { id: 4, building_type: 8, personal_count: 0 }] });
+        const r = play(g, { needs: { Politiehelikopter: need(9000, 20) } });
+        await r.once();
+        assert.deepStrictEqual(g.classes.map((c) => c.key), ['police_heli']);
+        g.finish(); r.later();
+        await r.once();
+        assert.deepStrictEqual(cars(g, 28), [2]);
     },
     async 'growth: free posts far enough from the own ones'() {
         const g = new Game({ credits: 9e6, buildings: [{ id: 2, building_type: 0 }], posts: [[52.01, 5, 'F', 'Dichtbij'], [52.05, 5, 'F', 'Noord'], [52.1, 5, 'F', 'Verder'], [52, 5.0001, 'F', 'Zelf']] });

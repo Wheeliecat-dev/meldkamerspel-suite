@@ -534,7 +534,7 @@
         // A trailer or container is only of use next to something that can pull it.
         const TOW = { 27: [26], 29: [26], 32: [26], 45: [26], 51: [26], 61: [26], 67: [65, 66], 91: [90], 118: [117], 121: [120], 123: [122], 89: [88], 127: [126],
             134: [135], 136: [137], 138: [140, 139], 141: [143, 142], 154: [153], 156: [155], 69: [68, 130], 74: [75] };
-        const NO_NEW = new Set([6, 9, 21, 23, 24]); // helicopters, hangar, tow trucks: no reliable real posts
+        const NO_NEW = new Set([6, 21, 23, 24]); // helicopters, hangar, tow trucks: no reliable real posts
         // A small station can build the special extensions too (not GGB, more containers or its own upgrade).
         for (const d of BUILDING[0].ext) {
             if (/^(Haakarm|Grote|Grootschalige)/.test(d[1]) || BUILDING[17].ext.some((x) => x[1] === d[1])) continue;
@@ -665,11 +665,18 @@
         // Other types that do the same work: not bought for it, but they do cover their area.
         const ALSO = { 1: [6, 7, 8, 9, 12, 14, 15, 17], 18: [2], 22: [25, 59, 60], 31: [32], 5: [27], 10: [34, 61], 47: [48], 110: [111], 149: [150], 144: [152], 4: [62, 51], 81: [82], 83: [81, 82] };
 
+        // Shortages that only a new building solves, once the ones there are full: an OvD-P needs a
+        // headquarters, a police helicopter a station. Money is set aside for these.
+        const needsPost = (vts) => vts.includes(35) || vts.includes(28);
+        // One new building per shortage a week. Headquarters: as many as missions wait for an
+        // OvD-P, up to 25 a week (each brings one along).
+        const postEvery = (x) => (x.vts.includes(35) ? WEEK / Math.min(25, Math.max(1, Math.ceil((x.perDay || 0) / 8))) : WEEK);
+
         /* Picks the next purchases for all wishes together. Each pick changes the picture
          * for the ones after it: the building is taken, the area is covered, the wish
          * weighs less. A building is chosen for how far it is from the same kind of vehicle
          * (even spread), then for how many shortages it brings closer, then for its price. */
-        function planNeeds({ sites, wishes, open = [], bought = {}, refused = () => false, max = 40, money = Infinity, cfg = {}, now = Date.now() }) {
+        function planNeeds({ sites, wishes, open = [], bought = {}, refused = () => false, noClass = () => false, postCost = () => 0, max = 40, money = Infinity, cfg = {}, now = Date.now() }) {
             const picks = [], posts = [], skipped = [], rank = [];
             const busy = new Set(open.map((p) => p.b));
             const rich = money > 5e6;
@@ -693,6 +700,7 @@
                 let top = null, why = 'geen geschikt gebouw';
                 x.w.vts.forEach((vt, order) => {
                     if (top && order && crewOf(vt) === 0) return;
+                    if (noClass(vt)) { why = 'al genoeg opleidingen wachten op een klaslokaal'; return; }
                     for (const [s, gap] of x.near) {
                         if (busy.has(s.id) || refused(s, vt)) continue;
                         const tow = TOW[vt];
@@ -716,7 +724,12 @@
                 const x = live[0], top = best(x);
                 if (!top.s) {
                     skipped.push(`${x.w.name}: ${top.why}`);
-                    if (!x.running && /vol$|geschikt gebouw$/.test(top.why)) posts.push({ need: x.w.name, vts: x.w.vts, value: worth(x), at: spot(x) });
+                    // A new headquarters whose OvD-P is still in training does not hold up the next.
+                    if (x.w.vts.includes(35) ? !/te duur$/.test(top.why) : !x.running && /vol$|geschikt gebouw$/.test(top.why)) {
+                        const post = { need: x.w.name, vts: x.w.vts, value: worth(x), perDay: x.w.perDay, at: spot(x) };
+                        posts.push(post);
+                        money -= postCost(post); // not for the shortages that weigh less
+                    }
                     live.shift();
                     continue;
                 }
@@ -755,7 +768,8 @@
             const p = n < 24 ? base : base + (small ? 100000 : 200000) * Math.log2(n - 22);
             return Math.round(small ? Math.min(p, 1000000) : p);
         }
-        const CAT_OF = { 0: 'F', 17: 'F', 3: 'A', 13: 'A', 2: 'H', 5: 'P', 11: 'P', 18: 'P', 16: 'W', 19: 'W', 22: 'R', 25: 'M' };
+        // A police helicopter has no posts of its own in the data: it goes to a real police post.
+        const CAT_OF = { 0: 'F', 17: 'F', 3: 'A', 13: 'A', 2: 'H', 5: 'P', 9: 'P', 11: 'P', 18: 'P', 16: 'W', 19: 'W', 22: 'R', 25: 'M' };
         // worth: what the missions a post of this kind spawns pay, against the average mission.
         const GROW = [
             { types: [17, 0], same: [0, 17], cat: 'F', on: 'growFire', worth: 1.95 },
@@ -831,6 +845,7 @@
             let skipped = [], rank = [], picksLeft = 0, lastRound = null, home = [52.1, 5.3];
             const tiles = {};
             let bare = new Map(); // vehicles nobody is assigned to: id -> { b, vt }
+            let held = 0, asked = false; // held: set aside for a building; asked: the schools were read since the start
             let newest = new Map(), roomsAt = 0, teamAt = 0; // newest: the last vehicle of a type per building
             const now = () => Date.now();
             class Halt extends Error {}
@@ -1133,9 +1148,10 @@
             }
 
             /* --- schools: everyone who waits for the same training shares classes of ten --- */
-            const schoolOf = (vt) => { const t = VT[vt][3]; return t.some((x) => [5, 11, 18].includes(x)) ? 8 : t.some((x) => [0, 17, 22, 23, 24, 27].includes(x)) ? 4
+            const schoolOf = (vt) => { const t = VT[vt][3]; return t.some((x) => [5, 9, 11, 18].includes(x)) ? 8 : t.some((x) => [0, 17, 22, 23, 24, 27].includes(x)) ? 4
                 : t.some((x) => [3, 6, 13].includes(x)) ? 7 : t.some((x) => [16, 19, 21].includes(x)) ? 20 : t.includes(25) ? 26 : null; };
             const SCHOOL_NAME = { 4: 'brandweeracademie', 7: 'faculteit geneeskunde', 8: 'politieacademie', 20: 'SAR academie', 26: 'militaire academie' };
+            const CLASS_QUEUE = 40; // projects waiting for one kind of school before no more are added
             const EDU_FORM = /\/education$/;
             function offers(form) {
                 const list = (form && form.selects.education_select) || [];
@@ -1185,6 +1201,7 @@
                 }
                 for (const t of Object.keys(st.waitClass)) if (!stuck.has(Number(t))) delete st.waitClass[t];
                 for (const t of stuck) if (t != null) st.waitClass[t] ||= now();
+                asked = true;
                 save();
                 return started;
             }
@@ -1250,19 +1267,41 @@
                 } catch (e) { if (e instanceof Halt) throw e; }
                 return out;
             }
+            // Where a new school goes: 35 m from one there is (the same kind first), clear of the
+            // other buildings. An order of the past day nearby may still be on its way: null then.
+            function besideSchool(type) {
+                const schools = sites.filter((s) => SCHOOL_NAME[s.kind]).sort((a, b) => (b.kind === type) - (a.kind === type));
+                const taken = takenSpots();
+                for (const s of schools) {
+                    if (taken.some((t) => km(t, s.pos) < 0.06)) return null;
+                    for (let i = 0; i < 8; i++) {
+                        const a = (i * Math.PI) / 4;
+                        const p = [s.pos[0] + (0.035 / 111.2) * Math.cos(a), s.pos[1] + (0.035 / (111.2 * Math.cos((s.pos[0] * Math.PI) / 180))) * Math.sin(a)].map((x) => Number(x.toFixed(6)));
+                        if (!sites.some((x) => km(x.pos, p) < 0.015)) return [p[0], p[1], '', ''];
+                    }
+                }
+                return schools.length ? null : undefined; // undefined: no school yet, so on a real post
+            }
             // Trainings that wait two hours for a classroom: one more, or a new school.
             async function moreRooms() {
-                if (!cfg.doSchools) return;
+                if (!cfg.doSchools || !asked) return;
                 for (const [t, since] of Object.entries(st.waitClass)) {
                     const type = Number(t);
-                    if (now() - since < 2 * 3600000 || (st.newPost[`school${t}`] || 0) > now() - DAY) continue;
+                    if (now() - since < 2 * 3600000 || (st.newPost[`school${t}`] || 0) > now() - DAY || (st.refused[`post:school${t}`] || 0) > now()) continue;
                     const own = sites.filter((s) => s.kind === type);
-                    if (own.some((s) => s.busyBuilding)) continue;
                     const def = (s) => s.spec.ext.find((d) => /klaslokaal/i.test(d[1]) && !s.own.has(d) && !isRefused(s, d));
-                    const s = own.find(def);
+                    // One school building a classroom does not hold up the others. With no other to
+                    // extend, wait for that room; only a long fire queue gets a new academy
+                    // meanwhile, at most one a week.
+                    const s = own.find((x) => !x.busyBuilding && def(x));
+                    const extra = !s && own.some((x) => x.busyBuilding);
+                    if (extra && (type !== 4 || st.projects.filter((p) => p.wants && schoolOf(p.vt) === 4).length < 20 || (st.newPost.extraSchool4 || 0) > now() - WEEK)) continue;
                     const why = 'opleidingen wachten op een klaslokaal';
-                    const ok = s ? await buyExt(s, def(s), why) : cfg.doBuild ? await build({ type, cat: { 4: 'F', 7: 'H', 8: 'P', 20: 'W', 26: 'M' }[type], at: home, maxKm: 60, prefix: SCHOOL_NAME[type], why }) : false;
-                    if (ok) st.newPost[`school${t}`] = now();
+                    const spot = s ? null : besideSchool(type);
+                    const ok = s ? await buyExt(s, def(s), why) : cfg.doBuild && spot !== null ? await build({ type, post: spot, beside: !!spot, cat: { 4: 'F', 7: 'H', 8: 'P', 20: 'W', 26: 'M' }[type], at: home, maxKm: 60, prefix: SCHOOL_NAME[type], why }) : false;
+                    if (ok) { st.newPost[`school${t}`] = now(); if (extra) st.newPost.extraSchool4 = now(); }
+                    else if (ok === null) held += s ? def(s)[2] : buildPrice(type, sites);
+                    else if (!s) refuse('post', `school${t}`, 6);
                 }
             }
 
@@ -1279,7 +1318,7 @@
                 st.spots = st.spots.filter((x) => x[2] > now());
                 return st.spots.map((x) => [x[0], x[1]]);
             }
-            async function build({ type, cat = CAT_OF[type], at, maxKm = 30, prefix = '', why, post: given }) {
+            async function build({ type, cat = CAT_OF[type], at, maxKm = 30, prefix = '', why, post: given, beside = false }) {
                 if (!cfg.doBuild || NO_NEW.has(type) || !cat) return false;
                 let p = given;
                 if (!p) {
@@ -1296,7 +1335,7 @@
                 if (!pay(cost)) return null;
                 // The list fresh from the game: another computer may have built here meanwhile.
                 const list = await json('/api/buildings');
-                const there = (l) => l.some((b) => km([Number(b.latitude), Number(b.longitude)], p) < 0.3 || norm(b.caption || '') === norm(name));
+                const there = (l) => l.some((b) => (!beside && km([Number(b.latitude), Number(b.longitude)], p) < 0.3) || norm(b.caption || '') === norm(name));
                 if (there(list)) { money += cost; st.spots.push([p[0], p[1], now() + DAY]); return false; }
                 // Kept before the order goes out, so a reload can never build here twice.
                 st.spots.push([p[0], p[1], now() + DAY]);
@@ -1307,7 +1346,7 @@
                 for (let i = 0; i < 6; i++) {
                     const l = await json('/api/buildings');
                     if (there(l)) {
-                        const b = l.find((x) => km([Number(x.latitude), Number(x.longitude)], p) < 0.3) || l.find((x) => norm(x.caption || '') === norm(name));
+                        const b = l.find((x) => norm(x.caption || '') === norm(name)) || l.find((x) => km([Number(x.latitude), Number(x.longitude)], p) < 0.3);
                         if (!byId.has(b.id)) { const s = site(b, []); sites.push(s); byId.set(s.id, s); }
                         spent('posts', cost);
                         log(`nieuw gebouw "${name}" (${why})`, 'ok', cost);
@@ -1321,7 +1360,7 @@
 
             /* --- overall growth --- */
             async function grow() {
-                if (!cfg.doGrow || !cfg.doBuild || saving) return;
+                if (!cfg.doGrow || !cfg.doBuild || saving || held) return;
                 const rich = money > cfg.richAt;
                 const kinds = GROW.filter((g) => cfg[g.on]);
                 if (!kinds.length) return;
@@ -1345,7 +1384,7 @@
                 }
             }
             async function unlocks() {
-                if (!cfg.doUnlock || saving) return;
+                if (!cfg.doUnlock || saving || held) return;
                 if (!types || now() - typesAt > DAY) { types = compactTypes(await json('/einsaetze.json')); typesAt = now(); }
                 const list = planUnlocks({ types, sites, now: now() });
                 view.unlocks = list.slice(0, 12).map((u) => ({ name: u.label, count: u.count, value: u.value }));
@@ -1353,7 +1392,7 @@
                     if ((st.unlockDone[u.key] || 0) > now() - DAY) continue;
                     const why = `${u.count} nieuwe soorten inzetten: ${u.label}`;
                     let ok = false;
-                    const type = (u.types || []).find((t) => CAT_OF[t] && !NO_NEW.has(t));
+                    const type = (u.types || []).find((t) => CAT_OF[t] && !NO_NEW.has(t) && t !== 9);
                     if (u.ext) {
                         const s = sites.find((x) => x.spec && !x.off && !x.busyBuilding && !st.projects.some((p) => p.b === x.id)
                             && x.spec.ext.some((d) => u.ext.test(d[1]) && !x.own.has(d) && !d[6] && d[2] < money / 2 && !isRefused(x, d) && d[4].some((vt) => VT[vt] && staffLeft(x) >= crewOf(vt))));
@@ -1454,11 +1493,35 @@
                 for (const [k, t] of Object.entries(st.refused)) if (t < now()) delete st.refused[k];
                 for (const [k, l] of Object.entries(st.bought)) if (!l.some((t) => t > now() - WEEK)) delete st.bought[k];
                 const usable = sites.filter((s) => s.spec && !s.off);
+                // Classrooms first: they hold up the most, and further on the money is gone.
+                saving = null;
+                held = 0;
+                view.now = 'klaslokalen';
+                await guarded('klaslokalen', moreRooms);
                 view.now = 'plannen';
                 const { wishes, unknown } = readWishes({ needs, drives, cfg, now: now() });
                 for (const n of unknown) skipped.push(`${n}: voertuig onbekend`);
-                const plan = planNeeds({ sites: usable, wishes, open: st.projects, bought: st.bought, refused: isRefused, now: now(), cfg,
-                    money: Math.max(0, money), max: cfg.doVehicles ? Math.max(0, Math.min(40, cfg.maxOpen - st.projects.length)) : 0 });
+                // Waiting for a classroom costs nothing and can take days: those projects leave
+                // the places of maxOpen to others. No more are added for a school that already
+                // has a long queue, or the queue would take every building.
+                const queued = {};
+                for (const p of st.projects) if (p.wants) { const t = schoolOf(p.vt); queued[t] = (queued[t] || 0) + 1; }
+                const active = st.projects.filter((p) => !p.wants).length;
+                const noClass = (vt) => !!VT[vt][4] && schoolOf(vt) != null && crewOf(vt) > 0 && (queued[schoolOf(vt)] || 0) >= CLASS_QUEUE;
+                const postType = (x) => [...new Set(x.vts.flatMap((vt) => VT[vt][3]))].find((t) => CAT_OF[t] && !NO_NEW.has(t) && t !== 17 && t !== 18);
+                const postDue = (x) => cfg.doBuild && (st.newPost[x.need] || 0) <= now() - postEvery(x) && (st.refused[`post:${x.need}`] || 0) <= now();
+                const postCost = (x) => (needsPost(x.vts) && postDue(x) ? buildPrice(postType(x), sites) : 0);
+                const plan = planNeeds({ sites: usable, wishes, open: st.projects, bought: st.bought, refused: isRefused, noClass, postCost, now: now(), cfg,
+                    money: Math.max(0, money - held), max: cfg.doVehicles ? Math.max(0, Math.min(40, cfg.maxOpen - active)) : 0 });
+                // The buildings only a shortage of their own can wait for, before the vehicles.
+                for (const x of plan.posts.filter((y) => postCost(y) > 0)) {
+                    await guarded('nieuw gebouw', async () => {
+                        const ok = await build({ type: postType(x), at: x.at || home, maxKm: 40, prefix: x.vts.includes(28) ? 'politiehelikopter' : '', why: `voor ${x.need}` });
+                        if (ok) st.newPost[x.need] = now();
+                        else if (ok === null) held += postCost(x);
+                        else refuse('post', x.need, 6);
+                    });
+                }
                 rank = plan.rank;
                 skipped.push(...plan.skipped);
                 const add = (x) => st.projects.push({ b: x.b, name: x.name, vt: x.vt, need: x.need, value: x.value, cost: x.cost, at: now() });
@@ -1475,7 +1538,7 @@
                         left--;
                     }
                 }
-                if (cfg.fillSpots && cfg.doVehicles) {
+                if (cfg.fillSpots && cfg.doVehicles && !held) {
                     const kinds = new Set([cfg.fillFire && 8, cfg.fillAmb && 16, cfg.fillPol && 22].filter(Boolean));
                     planFill({ sites: usable, busy: new Set(st.projects.map((p) => p.b)), refused: isRefused, kinds, max: 25 }).forEach(add);
                 }
@@ -1493,12 +1556,11 @@
                 view.now = 'opleidingen';
                 await guarded('opleidingen', classes);
                 view.now = 'uitbreiden';
-                await guarded('klaslokalen', moreRooms);
                 await guarded('zorg', care);
                 for (const x of plan.posts.slice(0, 6)) {
-                    if ((st.newPost[x.need] || 0) > now() - WEEK || saving) continue;
+                    if (needsPost(x.vts) || !postDue(x) || saving || held) continue;
                     // One new post per shortage a week: it also needs time to get people.
-                    const type = [...new Set(x.vts.flatMap((vt) => VT[vt][3]))].find((t) => CAT_OF[t] && !NO_NEW.has(t) && t !== 17 && t !== 18);
+                    const type = postType(x);
                     if (type == null || (GROW.some((g) => g.same.includes(type)) && type !== 11 && usable.some((s) => s.type === type))) continue;
                     if (buildPrice(type, sites) > money) continue;
                     await guarded('nieuw gebouw', async () => { if (await build({ type, at: x.at || home, maxKm: 40, why: `voor ${x.need}` })) st.newPost[x.need] = now(); });
@@ -1634,7 +1696,7 @@
             { key: 'lanes', group: 'Tempo', label: 'Tegelijk bezig', type: 'number', default: 3, min: 1, max: 6, step: 1, unit: 'gebouwen' },
             { key: 'intervalMin', group: 'Tempo', label: 'Als er niets te doen is, opnieuw kijken na', type: 'number', default: 2, min: 0.25, max: 60, step: 0.25, unit: 'min' },
             { key: 'maxOpen', group: 'Tempo', label: 'Projecten tegelijk', type: 'number', default: 120, min: 1, max: 400, step: 10,
-                help: 'Een project is één voertuig: van uitbreiding en opleiding tot personeel aan boord.' },
+                help: 'Een project is één voertuig: van uitbreiding en opleiding tot personeel aan boord. Wachten op een klaslokaal telt niet mee.' },
             { key: 'doVehicles', group: 'Tekorten oplossen', label: 'Voertuigen', type: 'bool', default: true },
             { key: 'doExtensions', group: 'Tekorten oplossen', label: 'Uitbreidingen', type: 'bool', default: true },
             { key: 'doLevels', group: 'Tekorten oplossen', label: 'Levels en kleine posten vergroten', type: 'bool', default: true },
