@@ -1182,7 +1182,7 @@
                     while (list.length && running) {
                         const match = (r) => r.offers.find((o) => o.key === keyOf(name) || o.name === norm(name));
                         let room = rooms.find(match);
-                        if (!room && cfg.teamSchools && (team || now() - teamAt > 10 * 60000)) {
+                        if (!room && cfg.teamSchools && (team || now() - teamAt >= 3 * 60000)) {
                             if (!team) { teamAt = now(); team = await teamRooms(); }
                             room = team.find(match);
                         }
@@ -1264,7 +1264,7 @@
                         const form = scanForm(await page(`/buildings/${s.id}`), EDU_FORM);
                         return form && { team: true, school: s.id, form, offers: offers(form) };
                     }), 3)) if (r) out.push(r);
-                } catch (e) { if (e instanceof Halt) throw e; }
+                } catch (e) { if (e instanceof Halt) throw e; io.emit('warn', `teamscholen lezen: ${e.message}`); }
                 return out;
             }
             // Where a new school goes: 35 m from one there is (the same kind first), clear of the

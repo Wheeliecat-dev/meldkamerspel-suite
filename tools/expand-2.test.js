@@ -391,6 +391,19 @@ const tests = {
         await r.once();
         assert.deepStrictEqual(cars(g, 28), [2]);
     },
+    async 'team schools are read again after three minutes'() {
+        const g = new Game({ buildings: [{ id: 2, building_type: 0, level: 3 }] });
+        const projects = [{ b: 2, name: 'B2', vt: 11, need: 'Dienstbus Verkenningseenheid Brandweer', value: 1, at: Date.now(), next: Date.now() + DAY, wants: true }];
+        const r = play(g, { state: { projects } }), real = Date.now;
+        const reads = () => g.requests.filter((x) => x === '/api/alliance_buildings').length;
+        try {
+            await r.once(); await r.once();
+            assert.strictEqual(reads(), 1);
+            Date.now = () => real() + 3.1 * 60000;
+            await r.once();
+            assert.strictEqual(reads(), 2);
+        } finally { Date.now = real; }
+    },
     async 'growth: free posts far enough from the own ones'() {
         const g = new Game({ credits: 9e6, buildings: [{ id: 2, building_type: 0 }], posts: [[52.01, 5, 'F', 'Dichtbij'], [52.05, 5, 'F', 'Noord'], [52.1, 5, 'F', 'Verder'], [52, 5.0001, 'F', 'Zelf']] });
         const r = play(g, { cfg: { doGrow: true } });

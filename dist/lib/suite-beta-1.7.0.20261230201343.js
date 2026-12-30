@@ -1,4 +1,4 @@
-/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261228184350 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
+/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261230201343 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
 
 /* eslint-disable no-console */
 /* ============================================================================
@@ -43,7 +43,7 @@ const MKS = (() => {
 
     const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const IS_TOP = window.top === window.self;
-    const VERSION = '1.7.0.20261228184350';
+    const VERSION = '1.7.0.20261230201343';
     const CHANNEL = 'beta';
     const STATE_KEY = 'mks.suite.v1';
     const LAST_KEY = 'mks.suite.lastView';
@@ -14821,6 +14821,8 @@ MKS.module({
         { key: 'planned', group: 'Inzetten', label: 'Geplande inzetten meedoen', type: 'bool', default: true,
             help: 'Vanaf 25 minuten voor de start, alleen zonder schaarse voertuigen en als ze genoeg opleveren per voertuig per uur.' },
         { key: 'plannedMin', parent: 'planned', label: 'Minimaal per voertuig per uur', type: 'number', default: 400, min: 0, max: 5000, step: 50, unit: 'credits' },
+        { key: 'bigAmb', group: 'Inzetten', label: 'Ambulances bij grote inzetten', type: 'number', default: 50, min: 0, max: 300, step: 5,
+            help: 'Bij 20 of meer patiënten gaan er hooguit zoveel ambulances tegelijk heen, met een OvD-G. Ze gaan alvast als er iets anders ontbreekt (bijv. NHT of GGB); de rest volgt zodra het vrij is. 0 = uit: pas gaan als alles er is.' },
         { key: 'chanceMax', group: 'Schaarse voertuigen', label: 'Weglaten bij kans tot', type: 'number', default: 60, min: 0, max: 100, step: 5, unit: '%',
             help: 'Sommige voertuigen zijn maar soms nodig (bijv. 10% kans op een Verkenningseenheid). Is zo\'n voertuig schaars, dan gaat de rest alvast. '
                 + 'Vraagt de inzet er toch om, dan wordt het nagestuurd.' },
@@ -15239,6 +15241,18 @@ MKS.module({
             return { need, optional: {}, unknown: [...p.unknown, ...asked.unknown], prisoners };
         }
 
+        /* Many patients (20 or more): ambulances take turns, so `most` at once will do, counting
+         * the ones already there. Returns whether this is such a mission. */
+        const AMB = ['rtw', 'ktw_or_rtw'];
+        function bigMission(want, patients, most, there = []) {
+            if (!(most > 0) || patients < 20) return false;
+            const key = AMB.find((k) => want.need[k] > 0);
+            if (!key) return false;
+            const n = Math.min(want.need[key], most - there.filter((t) => can(t, key)).length);
+            if (n > 0) want.need[key] = n; else delete want.need[key];
+            return true;
+        }
+
         // Takes off what is already driving there. One vehicle fills one place; water, foam and
         // pump capacity add up over all of them.
         function subtractDriving(need, types) {
@@ -15266,6 +15280,7 @@ MKS.module({
          * 2. Order: credits per scarce vehicle. Red missions first within that, they block
          *    vehicles that are already on scene.
          * 3. Give each mission its nearest vehicles, or nothing at all.
+         *    Except a big one with many patients (m.big): its ambulances and OvD-G go ahead.
          * 4. A well-paying mission that is short of something that will be back soon keeps
          *    the free ones; everything after it plans around that.
          * ---------------------------------------------------------------------- */
@@ -15350,13 +15365,14 @@ MKS.module({
                 const { m, need } = x;
                 if (m.planned && (x.scarce || (m.hours > 0 && m.credits / (x.count * m.hours) < opt.plannedMin))) continue;
                 const limit = Math.min(opt.farKm, opt.baseKm + m.credits / 200);
-                const taken = new Set(), picks = [], short = {}, far = {};
+                const taken = new Set(), short = {}, far = {};
+                let picks = [];
                 // Plainly not enough free: no need to measure distances.
                 if (!m.topUp) for (const [k, n] of Object.entries(need)) if (left[k] - (reserved[k] || 0) < n) short[k] = n - Math.max(0, left[k] - (reserved[k] || 0));
                 const hopeless = Object.keys(short).length > 0;
                 // Fewest candidates first, so a rare unit is not spent on a plain place.
                 const order = Object.entries(need).sort(([a], [b]) => Number(AMOUNT.has(a)) - Number(AMOUNT.has(b)) || freeOf[a].length - freeOf[b].length);
-                if (!hopeless) for (const [k, n] of order) {
+                const pick = (wanted) => { for (const [k, n] of wanted) {
                     const amount = AMOUNT.has(k);
                     let todo = n;
                     if (amount) for (const p of picks) todo -= can(p.v.type, k);
@@ -15385,15 +15401,29 @@ MKS.module({
                         todo -= can(p.v.type, k);
                     }
                     if (todo > 0) { short[k] = todo; if (tooFar >= (amount ? 1 : todo)) far[k] = todo; }
-                }
+                } };
+                if (!hopeless) pick(order);
                 const missing = Object.keys(short);
+                // Something is missing for a big mission: the ambulances and the OvD-G go now.
+                let ahead = false;
+                if (missing.length && m.big && !m.topUp) {
+                    const lacks = { ...short }, away = { ...far };
+                    const asked = AMB.reduce((n, k) => n + (need[k] || 0), 0);
+                    taken.clear();
+                    picks = [];
+                    pick(order.filter(([k]) => AMB.includes(k) || k === 'kdow_orgl'));
+                    for (const o of [short, far]) for (const k of Object.keys(o)) delete o[k];
+                    Object.assign(short, lacks);
+                    Object.assign(far, away);
+                    ahead = asked > 0 && picks.filter((p) => AMB.includes(p.key)).length >= Math.min(10, asked);
+                }
                 // A red mission takes what there is: its other vehicles are already waiting.
-                const partial = m.topUp && picks.length > 0;
+                const partial = ahead || (m.topUp && picks.length > 0);
                 if (!missing.length || partial) {
                     if (sends.length >= opt.max) break;
                     for (const id of taken) use(id);
                     holds.delete(m.id);
-                    sends.push({ m, picks, ids: picks.map((p) => p.v.id), trucks: picks.filter((p) => p.truck).map((p) => p.truck.id), dropped: x.dropped,
+                    sends.push({ m, picks, ids: picks.map((p) => p.v.id), trucks: picks.filter((p) => p.truck).map((p) => p.truck.id), dropped: ahead ? [...x.dropped, ...Object.keys(need).filter((k) => !picks.some((p) => p.key === k))] : x.dropped, ahead,
                         short, km: Math.max(0, ...picks.map((p) => p.d)), score: x.score });
                     if (!missing.length) continue;
                 }
@@ -15472,7 +15502,7 @@ MKS.module({
             return true;
         }
 
-        return { cellData, countNeed, repairNeeds, MAP, VT_NAMES, AIR, CARE_TYPES, AMOUNT, KNOWN_CAPS, capsOf, can, learn, km, caption, compactMission, fullNeed, missingNeed, subtractDriving, plan, patientNeeds, keyForName, TOW };
+        return { cellData, countNeed, repairNeeds, MAP, VT_NAMES, AIR, CARE_TYPES, AMOUNT, KNOWN_CAPS, capsOf, can, learn, km, caption, compactMission, fullNeed, bigMission, missingNeed, subtractDriving, plan, patientNeeds, keyForName, TOW };
     })(),
 
     run(ctx) {
@@ -15677,6 +15707,8 @@ MKS.module({
                     const info = data[m.key] || data[m.type];
                     if (!info) { addNeed('other', 'Onbekend inzettype (inzetgegevens vernieuwen)', 0, m); continue; }
                     want = E.fullNeed(m, info);
+                    m.big = m.kind === 'own' && E.bigMission(want, Math.max(info.p || 0, m.patients || 0), ctx.cfg.bigAmb);
+                    if (m.big && !want.need.kdow_orgl) { want.need.kdow_orgl = 1; want.optional.kdow_orgl = 1; } // along if there is one free
                     if (m.kind === 'planned' && !(info.g > 0)) continue;
                     m.hours = info.g || 0;
                     if (want.unknown.length) { want.unknown.forEach((u) => addNeed('other', u, 0, m)); continue; }
@@ -15686,6 +15718,7 @@ MKS.module({
                     if (needCar.get(m.id) > now) want.need.fustw = Math.max(want.need.fustw || 0, 1);
                     // Just arrived counts as driving: the red text is a few seconds behind.
                     want.need = E.subtractDriving(want.need, mine.filter((v) => v.fms !== 4 || now - v.since < 20000).map((v) => v.type));
+                    m.big = m.kind === 'own' && E.bigMission(want, Math.max((data[m.key] || data[m.type] || {}).p || 0, m.patients || 0), ctx.cfg.bigAmb, mine.map((v) => v.type));
                 } else continue;
                 if (!Object.keys(want.need).length) continue;
                 out.push({ ...m, need: want.need, optional: want.optional, topUp: mine.length > 0, planned: m.kind === 'planned', team: m.kind === 'team' });
@@ -15754,7 +15787,7 @@ MKS.module({
             const what = Object.entries(kinds).map(([k, n]) => `${n}× ${E.caption(k)}`).join(', ');
             const without = s.dropped.length ? `; eerst zonder ${s.dropped.map(E.caption).join(', ')}` : '';
             addLog(m.name, `${m.topUp ? 'nagestuurd' : 'gealarmeerd'}: ${what} (tot ${Math.round(s.km)} km, ${ctx.nl(m.credits)} cr)${without}`, 'ok');
-            recordEvent({ kind: m.kind === 'event' || m.kind === 'team' ? 'team' : 'mission', v: 2, result: 'sent', mode: m.topUp ? 'topup' : 'full', id: m.id, name: m.name, type: m.key, credits: m.credits,
+            recordEvent({ kind: m.kind === 'event' || m.kind === 'team' ? 'team' : 'mission', v: 2, result: 'sent', mode: m.topUp ? 'topup' : s.ahead ? 'ahead' : 'full', id: m.id, name: m.name, type: m.key, credits: m.credits,
                 n: ids.length, km: Math.round(s.km * 10) / 10, dropped: s.dropped.length ? s.dropped : undefined });
             recordLongDrives(m, s.picks);
         }
@@ -19242,7 +19275,7 @@ MKS.module({
                 return l && l.inst !== INSTANCE && Date.now() - l.at < 30000 ? l : null;
             } catch (e) { return null; }
         }
-        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261228184350' })); } catch (e) { /* ignore */ } };
+        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261230201343' })); } catch (e) { /* ignore */ } };
         const heartbeat = setInterval(() => { if (!lockHolder()) takeLock(); }, 10000);
         // Let go on reload or close, or the reloaded page waits 30 s for its own old lock
         // ("Draait al in een ander tabblad" with only one tab open).
@@ -19897,7 +19930,7 @@ MKS.module({
         // A trailer or container is only of use next to something that can pull it.
         const TOW = { 27: [26], 29: [26], 32: [26], 45: [26], 51: [26], 61: [26], 67: [65, 66], 91: [90], 118: [117], 121: [120], 123: [122], 89: [88], 127: [126],
             134: [135], 136: [137], 138: [140, 139], 141: [143, 142], 154: [153], 156: [155], 69: [68, 130], 74: [75] };
-        const NO_NEW = new Set([6, 9, 21, 23, 24]); // helicopters, hangar, tow trucks: no reliable real posts
+        const NO_NEW = new Set([6, 21, 23, 24]); // helicopters, hangar, tow trucks: no reliable real posts
         // A small station can build the special extensions too (not GGB, more containers or its own upgrade).
         for (const d of BUILDING[0].ext) {
             if (/^(Haakarm|Grote|Grootschalige)/.test(d[1]) || BUILDING[17].ext.some((x) => x[1] === d[1])) continue;
@@ -20028,11 +20061,18 @@ MKS.module({
         // Other types that do the same work: not bought for it, but they do cover their area.
         const ALSO = { 1: [6, 7, 8, 9, 12, 14, 15, 17], 18: [2], 22: [25, 59, 60], 31: [32], 5: [27], 10: [34, 61], 47: [48], 110: [111], 149: [150], 144: [152], 4: [62, 51], 81: [82], 83: [81, 82] };
 
+        // Shortages that only a new building solves, once the ones there are full: an OvD-P needs a
+        // headquarters, a police helicopter a station. Money is set aside for these.
+        const needsPost = (vts) => vts.includes(35) || vts.includes(28);
+        // One new building per shortage a week. Headquarters: as many as missions wait for an
+        // OvD-P, up to 25 a week (each brings one along).
+        const postEvery = (x) => (x.vts.includes(35) ? WEEK / Math.min(25, Math.max(1, Math.ceil((x.perDay || 0) / 8))) : WEEK);
+
         /* Picks the next purchases for all wishes together. Each pick changes the picture
          * for the ones after it: the building is taken, the area is covered, the wish
          * weighs less. A building is chosen for how far it is from the same kind of vehicle
          * (even spread), then for how many shortages it brings closer, then for its price. */
-        function planNeeds({ sites, wishes, open = [], bought = {}, refused = () => false, max = 40, money = Infinity, cfg = {}, now = Date.now() }) {
+        function planNeeds({ sites, wishes, open = [], bought = {}, refused = () => false, noClass = () => false, postCost = () => 0, max = 40, money = Infinity, cfg = {}, now = Date.now() }) {
             const picks = [], posts = [], skipped = [], rank = [];
             const busy = new Set(open.map((p) => p.b));
             const rich = money > 5e6;
@@ -20056,6 +20096,7 @@ MKS.module({
                 let top = null, why = 'geen geschikt gebouw';
                 x.w.vts.forEach((vt, order) => {
                     if (top && order && crewOf(vt) === 0) return;
+                    if (noClass(vt)) { why = 'al genoeg opleidingen wachten op een klaslokaal'; return; }
                     for (const [s, gap] of x.near) {
                         if (busy.has(s.id) || refused(s, vt)) continue;
                         const tow = TOW[vt];
@@ -20079,7 +20120,12 @@ MKS.module({
                 const x = live[0], top = best(x);
                 if (!top.s) {
                     skipped.push(`${x.w.name}: ${top.why}`);
-                    if (!x.running && /vol$|geschikt gebouw$/.test(top.why)) posts.push({ need: x.w.name, vts: x.w.vts, value: worth(x), at: spot(x) });
+                    // A new headquarters whose OvD-P is still in training does not hold up the next.
+                    if (x.w.vts.includes(35) ? !/te duur$/.test(top.why) : !x.running && /vol$|geschikt gebouw$/.test(top.why)) {
+                        const post = { need: x.w.name, vts: x.w.vts, value: worth(x), perDay: x.w.perDay, at: spot(x) };
+                        posts.push(post);
+                        money -= postCost(post); // not for the shortages that weigh less
+                    }
                     live.shift();
                     continue;
                 }
@@ -20118,7 +20164,8 @@ MKS.module({
             const p = n < 24 ? base : base + (small ? 100000 : 200000) * Math.log2(n - 22);
             return Math.round(small ? Math.min(p, 1000000) : p);
         }
-        const CAT_OF = { 0: 'F', 17: 'F', 3: 'A', 13: 'A', 2: 'H', 5: 'P', 11: 'P', 18: 'P', 16: 'W', 19: 'W', 22: 'R', 25: 'M' };
+        // A police helicopter has no posts of its own in the data: it goes to a real police post.
+        const CAT_OF = { 0: 'F', 17: 'F', 3: 'A', 13: 'A', 2: 'H', 5: 'P', 9: 'P', 11: 'P', 18: 'P', 16: 'W', 19: 'W', 22: 'R', 25: 'M' };
         // worth: what the missions a post of this kind spawns pay, against the average mission.
         const GROW = [
             { types: [17, 0], same: [0, 17], cat: 'F', on: 'growFire', worth: 1.95 },
@@ -20194,6 +20241,7 @@ MKS.module({
             let skipped = [], rank = [], picksLeft = 0, lastRound = null, home = [52.1, 5.3];
             const tiles = {};
             let bare = new Map(); // vehicles nobody is assigned to: id -> { b, vt }
+            let held = 0, asked = false; // held: set aside for a building; asked: the schools were read since the start
             let newest = new Map(), roomsAt = 0, teamAt = 0; // newest: the last vehicle of a type per building
             const now = () => Date.now();
             class Halt extends Error {}
@@ -20496,9 +20544,10 @@ MKS.module({
             }
 
             /* --- schools: everyone who waits for the same training shares classes of ten --- */
-            const schoolOf = (vt) => { const t = VT[vt][3]; return t.some((x) => [5, 11, 18].includes(x)) ? 8 : t.some((x) => [0, 17, 22, 23, 24, 27].includes(x)) ? 4
+            const schoolOf = (vt) => { const t = VT[vt][3]; return t.some((x) => [5, 9, 11, 18].includes(x)) ? 8 : t.some((x) => [0, 17, 22, 23, 24, 27].includes(x)) ? 4
                 : t.some((x) => [3, 6, 13].includes(x)) ? 7 : t.some((x) => [16, 19, 21].includes(x)) ? 20 : t.includes(25) ? 26 : null; };
             const SCHOOL_NAME = { 4: 'brandweeracademie', 7: 'faculteit geneeskunde', 8: 'politieacademie', 20: 'SAR academie', 26: 'militaire academie' };
+            const CLASS_QUEUE = 40; // projects waiting for one kind of school before no more are added
             const EDU_FORM = /\/education$/;
             function offers(form) {
                 const list = (form && form.selects.education_select) || [];
@@ -20529,7 +20578,7 @@ MKS.module({
                     while (list.length && running) {
                         const match = (r) => r.offers.find((o) => o.key === keyOf(name) || o.name === norm(name));
                         let room = rooms.find(match);
-                        if (!room && cfg.teamSchools && (team || now() - teamAt > 10 * 60000)) {
+                        if (!room && cfg.teamSchools && (team || now() - teamAt >= 3 * 60000)) {
                             if (!team) { teamAt = now(); team = await teamRooms(); }
                             room = team.find(match);
                         }
@@ -20548,6 +20597,7 @@ MKS.module({
                 }
                 for (const t of Object.keys(st.waitClass)) if (!stuck.has(Number(t))) delete st.waitClass[t];
                 for (const t of stuck) if (t != null) st.waitClass[t] ||= now();
+                asked = true;
                 save();
                 return started;
             }
@@ -20610,22 +20660,44 @@ MKS.module({
                         const form = scanForm(await page(`/buildings/${s.id}`), EDU_FORM);
                         return form && { team: true, school: s.id, form, offers: offers(form) };
                     }), 3)) if (r) out.push(r);
-                } catch (e) { if (e instanceof Halt) throw e; }
+                } catch (e) { if (e instanceof Halt) throw e; io.emit('warn', `teamscholen lezen: ${e.message}`); }
                 return out;
+            }
+            // Where a new school goes: 35 m from one there is (the same kind first), clear of the
+            // other buildings. An order of the past day nearby may still be on its way: null then.
+            function besideSchool(type) {
+                const schools = sites.filter((s) => SCHOOL_NAME[s.kind]).sort((a, b) => (b.kind === type) - (a.kind === type));
+                const taken = takenSpots();
+                for (const s of schools) {
+                    if (taken.some((t) => km(t, s.pos) < 0.06)) return null;
+                    for (let i = 0; i < 8; i++) {
+                        const a = (i * Math.PI) / 4;
+                        const p = [s.pos[0] + (0.035 / 111.2) * Math.cos(a), s.pos[1] + (0.035 / (111.2 * Math.cos((s.pos[0] * Math.PI) / 180))) * Math.sin(a)].map((x) => Number(x.toFixed(6)));
+                        if (!sites.some((x) => km(x.pos, p) < 0.015)) return [p[0], p[1], '', ''];
+                    }
+                }
+                return schools.length ? null : undefined; // undefined: no school yet, so on a real post
             }
             // Trainings that wait two hours for a classroom: one more, or a new school.
             async function moreRooms() {
-                if (!cfg.doSchools) return;
+                if (!cfg.doSchools || !asked) return;
                 for (const [t, since] of Object.entries(st.waitClass)) {
                     const type = Number(t);
-                    if (now() - since < 2 * 3600000 || (st.newPost[`school${t}`] || 0) > now() - DAY) continue;
+                    if (now() - since < 2 * 3600000 || (st.newPost[`school${t}`] || 0) > now() - DAY || (st.refused[`post:school${t}`] || 0) > now()) continue;
                     const own = sites.filter((s) => s.kind === type);
-                    if (own.some((s) => s.busyBuilding)) continue;
                     const def = (s) => s.spec.ext.find((d) => /klaslokaal/i.test(d[1]) && !s.own.has(d) && !isRefused(s, d));
-                    const s = own.find(def);
+                    // One school building a classroom does not hold up the others. With no other to
+                    // extend, wait for that room; only a long fire queue gets a new academy
+                    // meanwhile, at most one a week.
+                    const s = own.find((x) => !x.busyBuilding && def(x));
+                    const extra = !s && own.some((x) => x.busyBuilding);
+                    if (extra && (type !== 4 || st.projects.filter((p) => p.wants && schoolOf(p.vt) === 4).length < 20 || (st.newPost.extraSchool4 || 0) > now() - WEEK)) continue;
                     const why = 'opleidingen wachten op een klaslokaal';
-                    const ok = s ? await buyExt(s, def(s), why) : cfg.doBuild ? await build({ type, cat: { 4: 'F', 7: 'H', 8: 'P', 20: 'W', 26: 'M' }[type], at: home, maxKm: 60, prefix: SCHOOL_NAME[type], why }) : false;
-                    if (ok) st.newPost[`school${t}`] = now();
+                    const spot = s ? null : besideSchool(type);
+                    const ok = s ? await buyExt(s, def(s), why) : cfg.doBuild && spot !== null ? await build({ type, post: spot, beside: !!spot, cat: { 4: 'F', 7: 'H', 8: 'P', 20: 'W', 26: 'M' }[type], at: home, maxKm: 60, prefix: SCHOOL_NAME[type], why }) : false;
+                    if (ok) { st.newPost[`school${t}`] = now(); if (extra) st.newPost.extraSchool4 = now(); }
+                    else if (ok === null) held += s ? def(s)[2] : buildPrice(type, sites);
+                    else if (!s) refuse('post', `school${t}`, 6);
                 }
             }
 
@@ -20642,7 +20714,7 @@ MKS.module({
                 st.spots = st.spots.filter((x) => x[2] > now());
                 return st.spots.map((x) => [x[0], x[1]]);
             }
-            async function build({ type, cat = CAT_OF[type], at, maxKm = 30, prefix = '', why, post: given }) {
+            async function build({ type, cat = CAT_OF[type], at, maxKm = 30, prefix = '', why, post: given, beside = false }) {
                 if (!cfg.doBuild || NO_NEW.has(type) || !cat) return false;
                 let p = given;
                 if (!p) {
@@ -20659,7 +20731,7 @@ MKS.module({
                 if (!pay(cost)) return null;
                 // The list fresh from the game: another computer may have built here meanwhile.
                 const list = await json('/api/buildings');
-                const there = (l) => l.some((b) => km([Number(b.latitude), Number(b.longitude)], p) < 0.3 || norm(b.caption || '') === norm(name));
+                const there = (l) => l.some((b) => (!beside && km([Number(b.latitude), Number(b.longitude)], p) < 0.3) || norm(b.caption || '') === norm(name));
                 if (there(list)) { money += cost; st.spots.push([p[0], p[1], now() + DAY]); return false; }
                 // Kept before the order goes out, so a reload can never build here twice.
                 st.spots.push([p[0], p[1], now() + DAY]);
@@ -20670,7 +20742,7 @@ MKS.module({
                 for (let i = 0; i < 6; i++) {
                     const l = await json('/api/buildings');
                     if (there(l)) {
-                        const b = l.find((x) => km([Number(x.latitude), Number(x.longitude)], p) < 0.3) || l.find((x) => norm(x.caption || '') === norm(name));
+                        const b = l.find((x) => norm(x.caption || '') === norm(name)) || l.find((x) => km([Number(x.latitude), Number(x.longitude)], p) < 0.3);
                         if (!byId.has(b.id)) { const s = site(b, []); sites.push(s); byId.set(s.id, s); }
                         spent('posts', cost);
                         log(`nieuw gebouw "${name}" (${why})`, 'ok', cost);
@@ -20684,7 +20756,7 @@ MKS.module({
 
             /* --- overall growth --- */
             async function grow() {
-                if (!cfg.doGrow || !cfg.doBuild || saving) return;
+                if (!cfg.doGrow || !cfg.doBuild || saving || held) return;
                 const rich = money > cfg.richAt;
                 const kinds = GROW.filter((g) => cfg[g.on]);
                 if (!kinds.length) return;
@@ -20708,7 +20780,7 @@ MKS.module({
                 }
             }
             async function unlocks() {
-                if (!cfg.doUnlock || saving) return;
+                if (!cfg.doUnlock || saving || held) return;
                 if (!types || now() - typesAt > DAY) { types = compactTypes(await json('/einsaetze.json')); typesAt = now(); }
                 const list = planUnlocks({ types, sites, now: now() });
                 view.unlocks = list.slice(0, 12).map((u) => ({ name: u.label, count: u.count, value: u.value }));
@@ -20716,7 +20788,7 @@ MKS.module({
                     if ((st.unlockDone[u.key] || 0) > now() - DAY) continue;
                     const why = `${u.count} nieuwe soorten inzetten: ${u.label}`;
                     let ok = false;
-                    const type = (u.types || []).find((t) => CAT_OF[t] && !NO_NEW.has(t));
+                    const type = (u.types || []).find((t) => CAT_OF[t] && !NO_NEW.has(t) && t !== 9);
                     if (u.ext) {
                         const s = sites.find((x) => x.spec && !x.off && !x.busyBuilding && !st.projects.some((p) => p.b === x.id)
                             && x.spec.ext.some((d) => u.ext.test(d[1]) && !x.own.has(d) && !d[6] && d[2] < money / 2 && !isRefused(x, d) && d[4].some((vt) => VT[vt] && staffLeft(x) >= crewOf(vt))));
@@ -20817,11 +20889,35 @@ MKS.module({
                 for (const [k, t] of Object.entries(st.refused)) if (t < now()) delete st.refused[k];
                 for (const [k, l] of Object.entries(st.bought)) if (!l.some((t) => t > now() - WEEK)) delete st.bought[k];
                 const usable = sites.filter((s) => s.spec && !s.off);
+                // Classrooms first: they hold up the most, and further on the money is gone.
+                saving = null;
+                held = 0;
+                view.now = 'klaslokalen';
+                await guarded('klaslokalen', moreRooms);
                 view.now = 'plannen';
                 const { wishes, unknown } = readWishes({ needs, drives, cfg, now: now() });
                 for (const n of unknown) skipped.push(`${n}: voertuig onbekend`);
-                const plan = planNeeds({ sites: usable, wishes, open: st.projects, bought: st.bought, refused: isRefused, now: now(), cfg,
-                    money: Math.max(0, money), max: cfg.doVehicles ? Math.max(0, Math.min(40, cfg.maxOpen - st.projects.length)) : 0 });
+                // Waiting for a classroom costs nothing and can take days: those projects leave
+                // the places of maxOpen to others. No more are added for a school that already
+                // has a long queue, or the queue would take every building.
+                const queued = {};
+                for (const p of st.projects) if (p.wants) { const t = schoolOf(p.vt); queued[t] = (queued[t] || 0) + 1; }
+                const active = st.projects.filter((p) => !p.wants).length;
+                const noClass = (vt) => !!VT[vt][4] && schoolOf(vt) != null && crewOf(vt) > 0 && (queued[schoolOf(vt)] || 0) >= CLASS_QUEUE;
+                const postType = (x) => [...new Set(x.vts.flatMap((vt) => VT[vt][3]))].find((t) => CAT_OF[t] && !NO_NEW.has(t) && t !== 17 && t !== 18);
+                const postDue = (x) => cfg.doBuild && (st.newPost[x.need] || 0) <= now() - postEvery(x) && (st.refused[`post:${x.need}`] || 0) <= now();
+                const postCost = (x) => (needsPost(x.vts) && postDue(x) ? buildPrice(postType(x), sites) : 0);
+                const plan = planNeeds({ sites: usable, wishes, open: st.projects, bought: st.bought, refused: isRefused, noClass, postCost, now: now(), cfg,
+                    money: Math.max(0, money - held), max: cfg.doVehicles ? Math.max(0, Math.min(40, cfg.maxOpen - active)) : 0 });
+                // The buildings only a shortage of their own can wait for, before the vehicles.
+                for (const x of plan.posts.filter((y) => postCost(y) > 0)) {
+                    await guarded('nieuw gebouw', async () => {
+                        const ok = await build({ type: postType(x), at: x.at || home, maxKm: 40, prefix: x.vts.includes(28) ? 'politiehelikopter' : '', why: `voor ${x.need}` });
+                        if (ok) st.newPost[x.need] = now();
+                        else if (ok === null) held += postCost(x);
+                        else refuse('post', x.need, 6);
+                    });
+                }
                 rank = plan.rank;
                 skipped.push(...plan.skipped);
                 const add = (x) => st.projects.push({ b: x.b, name: x.name, vt: x.vt, need: x.need, value: x.value, cost: x.cost, at: now() });
@@ -20838,7 +20934,7 @@ MKS.module({
                         left--;
                     }
                 }
-                if (cfg.fillSpots && cfg.doVehicles) {
+                if (cfg.fillSpots && cfg.doVehicles && !held) {
                     const kinds = new Set([cfg.fillFire && 8, cfg.fillAmb && 16, cfg.fillPol && 22].filter(Boolean));
                     planFill({ sites: usable, busy: new Set(st.projects.map((p) => p.b)), refused: isRefused, kinds, max: 25 }).forEach(add);
                 }
@@ -20856,12 +20952,11 @@ MKS.module({
                 view.now = 'opleidingen';
                 await guarded('opleidingen', classes);
                 view.now = 'uitbreiden';
-                await guarded('klaslokalen', moreRooms);
                 await guarded('zorg', care);
                 for (const x of plan.posts.slice(0, 6)) {
-                    if ((st.newPost[x.need] || 0) > now() - WEEK || saving) continue;
+                    if (needsPost(x.vts) || !postDue(x) || saving || held) continue;
                     // One new post per shortage a week: it also needs time to get people.
-                    const type = [...new Set(x.vts.flatMap((vt) => VT[vt][3]))].find((t) => CAT_OF[t] && !NO_NEW.has(t) && t !== 17 && t !== 18);
+                    const type = postType(x);
                     if (type == null || (GROW.some((g) => g.same.includes(type)) && type !== 11 && usable.some((s) => s.type === type))) continue;
                     if (buildPrice(type, sites) > money) continue;
                     await guarded('nieuw gebouw', async () => { if (await build({ type, at: x.at || home, maxKm: 40, why: `voor ${x.need}` })) st.newPost[x.need] = now(); });
@@ -20997,7 +21092,7 @@ MKS.module({
             { key: 'lanes', group: 'Tempo', label: 'Tegelijk bezig', type: 'number', default: 3, min: 1, max: 6, step: 1, unit: 'gebouwen' },
             { key: 'intervalMin', group: 'Tempo', label: 'Als er niets te doen is, opnieuw kijken na', type: 'number', default: 2, min: 0.25, max: 60, step: 0.25, unit: 'min' },
             { key: 'maxOpen', group: 'Tempo', label: 'Projecten tegelijk', type: 'number', default: 120, min: 1, max: 400, step: 10,
-                help: 'Een project is één voertuig: van uitbreiding en opleiding tot personeel aan boord.' },
+                help: 'Een project is één voertuig: van uitbreiding en opleiding tot personeel aan boord. Wachten op een klaslokaal telt niet mee.' },
             { key: 'doVehicles', group: 'Tekorten oplossen', label: 'Voertuigen', type: 'bool', default: true },
             { key: 'doExtensions', group: 'Tekorten oplossen', label: 'Uitbreidingen', type: 'bool', default: true },
             { key: 'doLevels', group: 'Tekorten oplossen', label: 'Levels en kleine posten vergroten', type: 'bool', default: true },
@@ -21122,7 +21217,7 @@ MKS.module({
                 ctx.status(t || (running ? `Actief: ${text}${view && view.doing ? ` · ${view.doing}` : ''}` : `Uit. ${text}.`), { tone: tone || (running ? 'ok' : 'idle'), dock: running });
                 ctx.refresh();
             }
-            const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), version: '1.7.0.20261228184350' })); } catch (e) { /* ignore */ } };
+            const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), version: '1.7.0.20261230201343' })); } catch (e) { /* ignore */ } };
             const releaseLock = () => { try { if ((JSON.parse(localStorage.getItem(LOCK_KEY)) || {}).inst === INSTANCE) localStorage.removeItem(LOCK_KEY); } catch (e) { /* ignore */ } };
             async function start() {
                 clearTimeout(restartTimer);
@@ -21512,7 +21607,7 @@ MKS.module({
             const strip = (o) => { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return null; } };
             return {
                 at: new Date().toISOString(),
-                version: '1.7.0.20261228184350',
+                version: '1.7.0.20261230201343',
                 page: location.pathname,
                 income: incomeSummary(),
                 dispatch: {
