@@ -1,4 +1,4 @@
-/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261230194325 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
+/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261231174001 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
 
 /* eslint-disable no-console */
 /* ============================================================================
@@ -43,7 +43,7 @@ const MKS = (() => {
 
     const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const IS_TOP = window.top === window.self;
-    const VERSION = '1.7.0.20261230194325';
+    const VERSION = '1.7.0.20261231174001';
     const CHANNEL = 'beta';
     const STATE_KEY = 'mks.suite.v1';
     const LAST_KEY = 'mks.suite.lastView';
@@ -19242,7 +19242,7 @@ MKS.module({
                 return l && l.inst !== INSTANCE && Date.now() - l.at < 30000 ? l : null;
             } catch (e) { return null; }
         }
-        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261230194325' })); } catch (e) { /* ignore */ } };
+        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261231174001' })); } catch (e) { /* ignore */ } };
         const heartbeat = setInterval(() => { if (!lockHolder()) takeLock(); }, 10000);
         // Let go on reload or close, or the reloaded page waits 30 s for its own old lock
         // ("Draait al in een ander tabblad" with only one tab open).
@@ -20545,7 +20545,7 @@ MKS.module({
                     while (list.length && running) {
                         const match = (r) => r.offers.find((o) => o.key === keyOf(name) || o.name === norm(name));
                         let room = rooms.find(match);
-                        if (!room && cfg.teamSchools && (team || now() - teamAt > 10 * 60000)) {
+                        if (!room && cfg.teamSchools && (team || now() - teamAt >= 3 * 60000)) {
                             if (!team) { teamAt = now(); team = await teamRooms(); }
                             room = team.find(match);
                         }
@@ -20627,7 +20627,7 @@ MKS.module({
                         const form = scanForm(await page(`/buildings/${s.id}`), EDU_FORM);
                         return form && { team: true, school: s.id, form, offers: offers(form) };
                     }), 3)) if (r) out.push(r);
-                } catch (e) { if (e instanceof Halt) throw e; }
+                } catch (e) { if (e instanceof Halt) throw e; io.emit('warn', `teamscholen lezen: ${e.message}`); }
                 return out;
             }
             // Where a new school goes: 35 m from one there is (the same kind first), clear of the
@@ -21184,7 +21184,7 @@ MKS.module({
                 ctx.status(t || (running ? `Actief: ${text}${view && view.doing ? ` · ${view.doing}` : ''}` : `Uit. ${text}.`), { tone: tone || (running ? 'ok' : 'idle'), dock: running });
                 ctx.refresh();
             }
-            const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), version: '1.7.0.20261230194325' })); } catch (e) { /* ignore */ } };
+            const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), version: '1.7.0.20261231174001' })); } catch (e) { /* ignore */ } };
             const releaseLock = () => { try { if ((JSON.parse(localStorage.getItem(LOCK_KEY)) || {}).inst === INSTANCE) localStorage.removeItem(LOCK_KEY); } catch (e) { /* ignore */ } };
             async function start() {
                 clearTimeout(restartTimer);
@@ -21574,7 +21574,7 @@ MKS.module({
             const strip = (o) => { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return null; } };
             return {
                 at: new Date().toISOString(),
-                version: '1.7.0.20261230194325',
+                version: '1.7.0.20261231174001',
                 page: location.pathname,
                 income: incomeSummary(),
                 dispatch: {
