@@ -1,4 +1,4 @@
-/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261230195909 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
+/* Wheeliecat's Meldkamerspel Scripts (beta) v1.7.0.20261231175930 — https://github.com/Wheeliecat-dev/meldkamerspel-suite */
 
 /* eslint-disable no-console */
 /* ============================================================================
@@ -43,7 +43,7 @@ const MKS = (() => {
 
     const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
     const IS_TOP = window.top === window.self;
-    const VERSION = '1.7.0.20261230195909';
+    const VERSION = '1.7.0.20261231175930';
     const CHANNEL = 'beta';
     const STATE_KEY = 'mks.suite.v1';
     const LAST_KEY = 'mks.suite.lastView';
@@ -14821,8 +14821,6 @@ MKS.module({
         { key: 'planned', group: 'Inzetten', label: 'Geplande inzetten meedoen', type: 'bool', default: true,
             help: 'Vanaf 25 minuten voor de start, alleen zonder schaarse voertuigen en als ze genoeg opleveren per voertuig per uur.' },
         { key: 'plannedMin', parent: 'planned', label: 'Minimaal per voertuig per uur', type: 'number', default: 400, min: 0, max: 5000, step: 50, unit: 'credits' },
-        { key: 'bigAmb', group: 'Inzetten', label: 'Ambulances bij grote inzetten', type: 'number', default: 50, min: 0, max: 300, step: 5,
-            help: 'Bij 20 of meer patiënten gaan er hooguit zoveel ambulances tegelijk heen, met een OvD-G. Ze gaan alvast als er iets anders ontbreekt (bijv. NHT of GGB); de rest volgt zodra het vrij is. 0 = uit: pas gaan als alles er is.' },
         { key: 'chanceMax', group: 'Schaarse voertuigen', label: 'Weglaten bij kans tot', type: 'number', default: 60, min: 0, max: 100, step: 5, unit: '%',
             help: 'Sommige voertuigen zijn maar soms nodig (bijv. 10% kans op een Verkenningseenheid). Is zo\'n voertuig schaars, dan gaat de rest alvast. '
                 + 'Vraagt de inzet er toch om, dan wordt het nagestuurd.' },
@@ -15241,18 +15239,6 @@ MKS.module({
             return { need, optional: {}, unknown: [...p.unknown, ...asked.unknown], prisoners };
         }
 
-        /* Many patients (20 or more): ambulances take turns, so `most` at once will do, counting
-         * the ones already there. Returns whether this is such a mission. */
-        const AMB = ['rtw', 'ktw_or_rtw'];
-        function bigMission(want, patients, most, there = []) {
-            if (!(most > 0) || patients < 20) return false;
-            const key = AMB.find((k) => want.need[k] > 0);
-            if (!key) return false;
-            const n = Math.min(want.need[key], most - there.filter((t) => can(t, key)).length);
-            if (n > 0) want.need[key] = n; else delete want.need[key];
-            return true;
-        }
-
         // Takes off what is already driving there. One vehicle fills one place; water, foam and
         // pump capacity add up over all of them.
         function subtractDriving(need, types) {
@@ -15280,7 +15266,6 @@ MKS.module({
          * 2. Order: credits per scarce vehicle. Red missions first within that, they block
          *    vehicles that are already on scene.
          * 3. Give each mission its nearest vehicles, or nothing at all.
-         *    Except a big one with many patients (m.big): its ambulances and OvD-G go ahead.
          * 4. A well-paying mission that is short of something that will be back soon keeps
          *    the free ones; everything after it plans around that.
          * ---------------------------------------------------------------------- */
@@ -15365,14 +15350,13 @@ MKS.module({
                 const { m, need } = x;
                 if (m.planned && (x.scarce || (m.hours > 0 && m.credits / (x.count * m.hours) < opt.plannedMin))) continue;
                 const limit = Math.min(opt.farKm, opt.baseKm + m.credits / 200);
-                const taken = new Set(), short = {}, far = {};
-                let picks = [];
+                const taken = new Set(), picks = [], short = {}, far = {};
                 // Plainly not enough free: no need to measure distances.
                 if (!m.topUp) for (const [k, n] of Object.entries(need)) if (left[k] - (reserved[k] || 0) < n) short[k] = n - Math.max(0, left[k] - (reserved[k] || 0));
                 const hopeless = Object.keys(short).length > 0;
                 // Fewest candidates first, so a rare unit is not spent on a plain place.
                 const order = Object.entries(need).sort(([a], [b]) => Number(AMOUNT.has(a)) - Number(AMOUNT.has(b)) || freeOf[a].length - freeOf[b].length);
-                const pick = (wanted) => { for (const [k, n] of wanted) {
+                if (!hopeless) for (const [k, n] of order) {
                     const amount = AMOUNT.has(k);
                     let todo = n;
                     if (amount) for (const p of picks) todo -= can(p.v.type, k);
@@ -15401,29 +15385,15 @@ MKS.module({
                         todo -= can(p.v.type, k);
                     }
                     if (todo > 0) { short[k] = todo; if (tooFar >= (amount ? 1 : todo)) far[k] = todo; }
-                } };
-                if (!hopeless) pick(order);
-                const missing = Object.keys(short);
-                // Something is missing for a big mission: the ambulances and the OvD-G go now.
-                let ahead = false;
-                if (missing.length && m.big && !m.topUp) {
-                    const lacks = { ...short }, away = { ...far };
-                    const asked = AMB.reduce((n, k) => n + (need[k] || 0), 0);
-                    taken.clear();
-                    picks = [];
-                    pick(order.filter(([k]) => AMB.includes(k) || k === 'kdow_orgl'));
-                    for (const o of [short, far]) for (const k of Object.keys(o)) delete o[k];
-                    Object.assign(short, lacks);
-                    Object.assign(far, away);
-                    ahead = asked > 0 && picks.filter((p) => AMB.includes(p.key)).length >= Math.min(10, asked);
                 }
+                const missing = Object.keys(short);
                 // A red mission takes what there is: its other vehicles are already waiting.
-                const partial = ahead || (m.topUp && picks.length > 0);
+                const partial = m.topUp && picks.length > 0;
                 if (!missing.length || partial) {
                     if (sends.length >= opt.max) break;
                     for (const id of taken) use(id);
                     holds.delete(m.id);
-                    sends.push({ m, picks, ids: picks.map((p) => p.v.id), trucks: picks.filter((p) => p.truck).map((p) => p.truck.id), dropped: ahead ? [...x.dropped, ...Object.keys(need).filter((k) => !picks.some((p) => p.key === k))] : x.dropped, ahead,
+                    sends.push({ m, picks, ids: picks.map((p) => p.v.id), trucks: picks.filter((p) => p.truck).map((p) => p.truck.id), dropped: x.dropped,
                         short, km: Math.max(0, ...picks.map((p) => p.d)), score: x.score });
                     if (!missing.length) continue;
                 }
@@ -15502,7 +15472,7 @@ MKS.module({
             return true;
         }
 
-        return { cellData, countNeed, repairNeeds, MAP, VT_NAMES, AIR, CARE_TYPES, AMOUNT, KNOWN_CAPS, capsOf, can, learn, km, caption, compactMission, fullNeed, bigMission, missingNeed, subtractDriving, plan, patientNeeds, keyForName, TOW };
+        return { cellData, countNeed, repairNeeds, MAP, VT_NAMES, AIR, CARE_TYPES, AMOUNT, KNOWN_CAPS, capsOf, can, learn, km, caption, compactMission, fullNeed, missingNeed, subtractDriving, plan, patientNeeds, keyForName, TOW };
     })(),
 
     run(ctx) {
@@ -15707,8 +15677,6 @@ MKS.module({
                     const info = data[m.key] || data[m.type];
                     if (!info) { addNeed('other', 'Onbekend inzettype (inzetgegevens vernieuwen)', 0, m); continue; }
                     want = E.fullNeed(m, info);
-                    m.big = m.kind === 'own' && E.bigMission(want, Math.max(info.p || 0, m.patients || 0), ctx.cfg.bigAmb);
-                    if (m.big && !want.need.kdow_orgl) { want.need.kdow_orgl = 1; want.optional.kdow_orgl = 1; } // along if there is one free
                     if (m.kind === 'planned' && !(info.g > 0)) continue;
                     m.hours = info.g || 0;
                     if (want.unknown.length) { want.unknown.forEach((u) => addNeed('other', u, 0, m)); continue; }
@@ -15718,7 +15686,6 @@ MKS.module({
                     if (needCar.get(m.id) > now) want.need.fustw = Math.max(want.need.fustw || 0, 1);
                     // Just arrived counts as driving: the red text is a few seconds behind.
                     want.need = E.subtractDriving(want.need, mine.filter((v) => v.fms !== 4 || now - v.since < 20000).map((v) => v.type));
-                    m.big = m.kind === 'own' && E.bigMission(want, Math.max((data[m.key] || data[m.type] || {}).p || 0, m.patients || 0), ctx.cfg.bigAmb, mine.map((v) => v.type));
                 } else continue;
                 if (!Object.keys(want.need).length) continue;
                 out.push({ ...m, need: want.need, optional: want.optional, topUp: mine.length > 0, planned: m.kind === 'planned', team: m.kind === 'team' });
@@ -15787,7 +15754,7 @@ MKS.module({
             const what = Object.entries(kinds).map(([k, n]) => `${n}× ${E.caption(k)}`).join(', ');
             const without = s.dropped.length ? `; eerst zonder ${s.dropped.map(E.caption).join(', ')}` : '';
             addLog(m.name, `${m.topUp ? 'nagestuurd' : 'gealarmeerd'}: ${what} (tot ${Math.round(s.km)} km, ${ctx.nl(m.credits)} cr)${without}`, 'ok');
-            recordEvent({ kind: m.kind === 'event' || m.kind === 'team' ? 'team' : 'mission', v: 2, result: 'sent', mode: m.topUp ? 'topup' : s.ahead ? 'ahead' : 'full', id: m.id, name: m.name, type: m.key, credits: m.credits,
+            recordEvent({ kind: m.kind === 'event' || m.kind === 'team' ? 'team' : 'mission', v: 2, result: 'sent', mode: m.topUp ? 'topup' : 'full', id: m.id, name: m.name, type: m.key, credits: m.credits,
                 n: ids.length, km: Math.round(s.km * 10) / 10, dropped: s.dropped.length ? s.dropped : undefined });
             recordLongDrives(m, s.picks);
         }
@@ -16311,8 +16278,7 @@ MKS.module({
     tagline: 'Automatisch',
     warning: '<b>Dit verandert je inzetten in het spel.</b> Gedeelde inzetten zijn direct zichtbaar voor je hele team; '
         + 'delen kan niet worden teruggedraaid.',
-    confirmOn: 'Let op: deze module deelt je inzetten vanaf de ingestelde credits automatisch met je team.\n\n'
-        + 'Delen kan niet ongedaan worden gemaakt.\n\nAanzetten?',
+    // No confirmOn on purpose: the owner asked for no popup when turning this on.
     at: 'ready',
     frames: 'top',
     live: true,
@@ -19275,7 +19241,7 @@ MKS.module({
                 return l && l.inst !== INSTANCE && Date.now() - l.at < 30000 ? l : null;
             } catch (e) { return null; }
         }
-        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261230195909' })); } catch (e) { /* ignore */ } };
+        const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), since: STARTED, url: location.pathname + location.search, version: '1.7.0.20261231175930' })); } catch (e) { /* ignore */ } };
         const heartbeat = setInterval(() => { if (!lockHolder()) takeLock(); }, 10000);
         // Let go on reload or close, or the reloaded page waits 30 s for its own old lock
         // ("Draait al in een ander tabblad" with only one tab open).
@@ -20578,7 +20544,7 @@ MKS.module({
                     while (list.length && running) {
                         const match = (r) => r.offers.find((o) => o.key === keyOf(name) || o.name === norm(name));
                         let room = rooms.find(match);
-                        if (!room && cfg.teamSchools && (team || now() - teamAt > 10 * 60000)) {
+                        if (!room && cfg.teamSchools && (team || now() - teamAt >= 3 * 60000)) {
                             if (!team) { teamAt = now(); team = await teamRooms(); }
                             room = team.find(match);
                         }
@@ -20660,7 +20626,7 @@ MKS.module({
                         const form = scanForm(await page(`/buildings/${s.id}`), EDU_FORM);
                         return form && { team: true, school: s.id, form, offers: offers(form) };
                     }), 3)) if (r) out.push(r);
-                } catch (e) { if (e instanceof Halt) throw e; }
+                } catch (e) { if (e instanceof Halt) throw e; io.emit('warn', `teamscholen lezen: ${e.message}`); }
                 return out;
             }
             // Where a new school goes: 35 m from one there is (the same kind first), clear of the
@@ -21217,7 +21183,7 @@ MKS.module({
                 ctx.status(t || (running ? `Actief: ${text}${view && view.doing ? ` · ${view.doing}` : ''}` : `Uit. ${text}.`), { tone: tone || (running ? 'ok' : 'idle'), dock: running });
                 ctx.refresh();
             }
-            const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), version: '1.7.0.20261230195909' })); } catch (e) { /* ignore */ } };
+            const takeLock = () => { try { localStorage.setItem(LOCK_KEY, JSON.stringify({ inst: INSTANCE, at: Date.now(), version: '1.7.0.20261231175930' })); } catch (e) { /* ignore */ } };
             const releaseLock = () => { try { if ((JSON.parse(localStorage.getItem(LOCK_KEY)) || {}).inst === INSTANCE) localStorage.removeItem(LOCK_KEY); } catch (e) { /* ignore */ } };
             async function start() {
                 clearTimeout(restartTimer);
@@ -21607,7 +21573,7 @@ MKS.module({
             const strip = (o) => { try { return JSON.parse(JSON.stringify(o)); } catch (e) { return null; } };
             return {
                 at: new Date().toISOString(),
-                version: '1.7.0.20261230195909',
+                version: '1.7.0.20261231175930',
                 page: location.pathname,
                 income: incomeSummary(),
                 dispatch: {

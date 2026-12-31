@@ -9,8 +9,7 @@ MKS.module({
     tagline: 'Automatisch',
     warning: '<b>Dit verandert je inzetten in het spel.</b> Gedeelde inzetten zijn direct zichtbaar voor je hele team; '
         + 'delen kan niet worden teruggedraaid.',
-    confirmOn: 'Let op: deze module deelt je inzetten vanaf de ingestelde credits automatisch met je team.\n\n'
-        + 'Delen kan niet ongedaan worden gemaakt.\n\nAanzetten?',
+    // No confirmOn on purpose: the owner asked for no popup when turning this on.
     at: 'ready',
     frames: 'top',
     live: true,
